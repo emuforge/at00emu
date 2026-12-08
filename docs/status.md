@@ -43,4 +43,3 @@ What works today, and what does not. [Roadmap](../ROADMAP.md) says what comes ne
 | 5 | Rewind (not yet in forge) |
 | 6 | Byte-layout snapshot test for every savestate section version |
 | 8 | Automated speed standard and movie benchmark |
-| 9 | Full published compatibility sweep and release binaries |

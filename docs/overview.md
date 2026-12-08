@@ -1,12 +1,9 @@
 # Atari 2600, 7800 and 5200 games
 
 at00emu is an Atari 2600, 7800 and 5200 emulator in Rust, written from scratch under MPL-2.0.
-In unattended developer runs of the owner's No-Intro libraries, **824 of 859** Atari 2600 ROMs,
-**115 of 124** Atari 7800 ROMs, and **172 of 184** Atari 5200 ROMs (with our own 2 KB BIOS)
-produced pictures with **0 retail jams**. **This does not say that they can be played to the end:**
-nobody has played a game to its end yet. at00emu opens `.a26`, `.a52`, `.a78`, `.bin`, and `.rom`
-files, including inside `.zip` archives. See [Status](status.md) and
-[How it was made](how-it-was-made.md).
+It opens `.a26`, `.a52`, `.a78`, `.bin`, and `.rom` files, including inside `.zip` archives, and
+includes our own 2 KB Atari 5200 BIOS replacement so no console ROM dump is needed. See
+[Status](status.md) and [How it was made](how-it-was-made.md).
 
 ## Where it comes from
 
