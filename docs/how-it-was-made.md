@@ -184,6 +184,12 @@ the current scanline) instead of cycle 114 let DLI color and `CHBASE` writes tak
 the next scanline rendered, fixing clipped text rows in *Pac-Man* and a stray DLI line in
 *Robotron: 2084*.
 
+A pre-launch playtest of 10 classics across all three consoles caught one more Atari 5200 hardware
+detail: *Centipede* and *Missile Command* could only move vertically at first because both probe
+for a Trak-Ball by reading `POT0` with GTIA `CONSOL` bit 2 = `0` (expecting `228`/`$E4` when a
+standard joystick's pot power is switched off). Gating POKEY's pot targets on `CONSOL.2` and
+wiring `forge-app`'s analog stick axes (`Console::axes`) fixed both titles immediately.
+
 Full details of every BIOS observation are kept in [Atari 5200 BIOS replacement](hw/bios5200.md).
 
 ## Determinism and speed checks

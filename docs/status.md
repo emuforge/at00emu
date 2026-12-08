@@ -28,7 +28,7 @@ What works today, and what does not. [Roadmap](../ROADMAP.md) says what comes ne
 |---|---|
 | 6502C SALLY | Implemented via `forge-6502` (`Variant::Nmos`) with ANTIC DMA cycle stealing and `WSYNC` HBLANK release |
 | ANTIC & GTIA | All 14 ANTIC modes (`2..15`), Display Lists (`LMS`/`JMP`/`JVB`/DLIs), `HSCROL`, `VSCROL`, Player/Missile DMA, GTIA priorities, multicolor players, GTIA modes 9/10/11, all 16 collision latches |
-| POKEY & controls | Shared `forge-pokey` (4-channel audio, timers, `RANDOM`, 8 analog pots, keypad IRQ); Start/Pause/Reset and digital-to-analog joystick mapping |
+| POKEY & controls | Shared `forge-pokey` (4-channel audio, timers, `RANDOM`, 8 analog pots gated on GTIA `CONSOL.2`, keypad IRQ); Start/Pause/Reset and full analog stick (`Console::axes`) + D-pad mapping |
 | Cartridges | `4K`, `8K`, `16K` 1-chip and 2-chip (detected from quadrant call distribution), `32K`, and `40K` (*Bounty Bob Strikes Back!*) |
 | Our 2 KB BIOS | Written in Rust (`a5200/bios.rs`, documented in [hw/bios5200.md](hw/bios5200.md)), with our own 8×8 font at `$F800..$FBFF` and boundary-verified ABI entry points |
 | Savestates | Versioned `forge-state` sections (`AT52` v1, `6502` v1, `ANTI` v1, `GTIA` v1, `POKY` v1, `C520` v1) |

@@ -37,6 +37,11 @@ pub struct Bus {
     pending_pokey: u32,
     /// Previous keypad press code (for edge-triggered keyboard IRQ).
     prev_key: Option<u8>,
+    /// Live analog pot values (`16..=212`, `114` centered) from the controller.
+    /// Forwarded to POKEY only while GTIA `CONSOL` bit 2 (`$04`) enables pot power; when bit 2
+    /// is 0, standard 5200 joysticks float high to `228` (`$E4`), which games such as *Centipede*
+    /// check to distinguish a standard joystick from a Trak-Ball.
+    pot_live: [u8; 8],
 }
 
 impl Bus {
@@ -50,7 +55,7 @@ impl Bus {
     /// to watch the original BIOS at its boundary).
     #[must_use]
     pub fn with_bios(cart: Cartridge, bios_rom: [u8; 2048]) -> Self {
-        Self {
+        let mut bus = Self {
             antic: Antic::new(),
             gtia: Gtia::new(),
             pokey: Pokey::new(),
@@ -60,32 +65,48 @@ impl Bus {
             line_cycles: 0,
             pending_pokey: 0,
             prev_key: None,
+            pot_live: [114; 8],
+        };
+        bus.sync_pokey_pots();
+        bus
+    }
+
+    #[inline]
+    fn sync_pokey_pots(&mut self) {
+        let powered = (self.gtia.consol & 0x04) != 0;
+        for i in 0..8 {
+            self.pokey.set_pot(i, if powered { self.pot_live[i] } else { 228 });
         }
     }
 
     /// Applies one frame's controller inputs (analog stick mapped to POKEY pots, triggers to GTIA,
     /// Start/Pause/Reset/keypad to POKEY `KBCODE`).
     pub fn apply_input(&mut self, input: Input) {
-        // Map digital joystick directions to Atari 5200 analog pot values (center = 114,
-        // left/up = 16, right/down = 212).
+        // Map analog axes (`input.paddles[p*2..p*2+2]`, `0..=255` with `128` center) or digital
+        // joystick directions to Atari 5200 analog pot values (`16..=212`, center = `114`).
         for (p, &j) in input.joysticks.iter().enumerate() {
-            let x = if (j & stick::LEFT) != 0 {
+            let x = if let Some(ax) = input.paddles[p * 2] {
+                (16 + (u16::from(ax) * 196) / 255) as u8
+            } else if (j & stick::LEFT) != 0 {
                 16u8
             } else if (j & stick::RIGHT) != 0 {
                 212
             } else {
                 114
             };
-            let y = if (j & stick::UP) != 0 {
+            let y = if let Some(ay) = input.paddles[p * 2 + 1] {
+                (16 + (u16::from(ay) * 196) / 255) as u8
+            } else if (j & stick::UP) != 0 {
                 16u8
             } else if (j & stick::DOWN) != 0 {
                 212
             } else {
                 114
             };
-            self.pokey.set_pot(p * 2, x);
-            self.pokey.set_pot(p * 2 + 1, y);
+            self.pot_live[p * 2] = x;
+            self.pot_live[p * 2 + 1] = y;
         }
+        self.sync_pokey_pots();
 
         // Bottom fire buttons -> GTIA TRIG0/TRIG1 (active low).
         self.gtia.set_triggers([
@@ -170,7 +191,13 @@ impl CpuBus for Bus {
         match address {
             0x0000..=0x3FFF => self.ram[usize::from(address)] = value,
             0x4000..=0xBFFF => self.cart.write(address, value),
-            0xC000..=0xCFFF => self.gtia.write(address, value),
+            0xC000..=0xCFFF => {
+                self.gtia.write(address, value);
+                if (address & 0x1F) == 0x1F {
+                    self.flush_pokey();
+                    self.sync_pokey_pots();
+                }
+            }
             0xD400..=0xD7FF => self.antic.write(address, value),
             0xE800..=0xEFFF => {
                 self.flush_pokey();
@@ -217,6 +244,8 @@ impl Atari5200 {
         self.bus.line_cycles = 0;
         self.bus.pending_pokey = 0;
         self.bus.prev_key = None;
+        self.bus.pot_live = [114; 8];
+        self.bus.sync_pokey_pots();
         self.cpu.reset();
         self.cpu.step(&mut self.bus);
         self.bus.flush_pokey();
@@ -341,6 +370,7 @@ impl Stateful for Atari5200 {
             self.bus.ram.state(io);
             self.bus.cart.state(io);
             self.bus.line_cycles.state(io);
+            self.bus.pot_live.state(io);
             if io.loading() {
                 self.bus.pending_pokey = 0;
             }

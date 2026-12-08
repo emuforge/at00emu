@@ -5,11 +5,11 @@
 use std::path::Path;
 
 use at00emu_core::input::{stick, switch};
-use at00emu_core::{Console as Atari, Input as Held, Settings, Video, palette};
+use at00emu_core::{Console as Atari, Input as Held, Settings, System, Video, palette};
 use forge_app::files;
 use forge_app::screen::Screen;
 use forge_app::standalone::{
-    Button, Console, Core, Emulator, Input, Opens, PLAYERS, Setting, Start, Values,
+    Axis, Button, Console, Core, Emulator, Input, Opens, PLAYERS, Setting, Start, Values,
 };
 
 const fn button(name: &'static str, pad: &'static str) -> Button {
@@ -34,6 +34,11 @@ static BUTTONS: [Button; 8] = [
 
 const STICK_BITS: [u8; 6] =
     [stick::UP, stick::DOWN, stick::LEFT, stick::RIGHT, stick::FIRE, stick::FIRE2];
+
+static AXES_5200: [Axis; 2] = [
+    Axis { names: ["stick_left", "stick_right"], pad: "left_x", keys: 32767 },
+    Axis { names: ["stick_down", "stick_up"], pad: "left_y", keys: 32767 },
+];
 
 static SETTINGS: [Setting; 4] = [
     Setting {
@@ -181,6 +186,10 @@ impl Console for Game {
         )
     }
 
+    fn axes(&self) -> &'static [Axis] {
+        if self.console.system() == System::Atari5200 { &AXES_5200 } else { &[] }
+    }
+
     fn step(&mut self, input: &[Input; PLAYERS]) -> Result<(), String> {
         let mut sw = self.switches;
         if (input[0].buttons & (1 << 6)) != 0 {
@@ -189,10 +198,25 @@ impl Console for Game {
         if (input[0].buttons & (1 << 7)) != 0 {
             sw |= switch::SELECT;
         }
+        let mut paddles = [None; 4];
+        if self.console.system() == System::Atari5200 {
+            // Use the analog stick axes when moved off center; otherwise fall back to D-pad/arrows.
+            for p in 0..2 {
+                let ax = input[p].axes[0];
+                let ay = input[p].axes[1];
+                if ax != 0 || ay != 0 {
+                    // X: -32767..32767 -> 0..255; Y: +32767 (up) -> 0, -32767 (down) -> 255.
+                    let px = (((i32::from(ax) + 32767) * 255) / 65534).clamp(0, 255) as u8;
+                    let py = (((32767 - i32::from(ay)) * 255) / 65534).clamp(0, 255) as u8;
+                    paddles[p * 2] = Some(px);
+                    paddles[p * 2 + 1] = Some(py);
+                }
+            }
+        }
         let held = Held {
             joysticks: [Self::stick_bits(input[0].buttons), Self::stick_bits(input[1].buttons)],
             switches: sw,
-            paddles: [None; 4],
+            paddles,
         };
         self.console.run_frame(held);
         self.sound.clear();
