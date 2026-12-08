@@ -1,0 +1,22 @@
+[package]
+name = "at00emu-core"
+description = "The Atari 2600 / 7800 / 5200 as a library: a core that any front end can be built on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-6502.workspace = true
+forge-pokey.workspace = true
+forge-riot.workspace = true
+forge-state.workspace = true
+forge-tia.workspace = true
+# The SHA-1 of a cartridge's data, which names the title in results.
+sha1_smol = "1"

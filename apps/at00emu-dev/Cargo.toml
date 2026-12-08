@@ -1,0 +1,24 @@
+[package]
+name = "at00emu-dev"
+description = "Runs at00emu's core without a window, for developers: verify, core, reload, run, shot, wav."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# For developers only, off by default and in no build that is published: runs a developer's own
+# console BIOS dump at its boundary via forge-firmware (guides/firmware.md).
+firmware = ["dep:forge-firmware", "dep:forge-6502"]
+
+[dependencies]
+forge-app.workspace = true
+at00emu-core = { path = "../../crates/at00emu-core" }
+forge-firmware = { workspace = true, optional = true }
+forge-6502 = { workspace = true, optional = true }

@@ -1,0 +1,3 @@
+# The releases that the lab runs (forge-sweep's games.rs has the format). What identifies a
+# game is the SHA-1 of its ROM payload (stripped of any 128-byte A78 header).
+# Retail Atari 2600, 7800, and 5200 cartridges only (guides/rules.md).

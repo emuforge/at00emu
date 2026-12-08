@@ -1,0 +1,23 @@
+[package]
+name = "at00emu"
+description = "at00emu's standalone mode: what forge needs to know of the Atari 2600, 7800, and 5200."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["activity"]
+# Android's entry point (`android_main`), for this app's own APK. A front end that links several
+# cores into one library has its own, and turns this off (`default-features = false`).
+activity = []
+
+[dependencies]
+forge-app.workspace = true
+at00emu-core = { path = "../../crates/at00emu-core" }

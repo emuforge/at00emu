@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+# An extra has its own workspace and lock file, so that it cannot change what
+# the standard build is made of.
+exclude = ["extras"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MPL-2.0"
+repository = "https://github.com/emuforge/at00emu"
+homepage = "https://emuforge.org/emulators/at00emu/"
+# Released as binaries from GitHub, not as crates.
+publish = false
+
+[workspace.dependencies]
+# Shared chips and runtime crates from forge.
+forge-6502 = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-pokey = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-riot = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-tia = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-state = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-firmware = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-libretro = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+forge-sweep = { git = "https://github.com/emuforge/forge", rev = "0877f6332c700e4431e61641e2f801e60556a442" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"

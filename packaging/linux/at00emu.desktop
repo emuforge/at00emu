@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=at00emu
+Comment=Atari 2600, 7800 and 5200 emulator
+Exec=at00emu %f
+Icon=at00emu
+Terminal=false
+Categories=Game;Emulator;
