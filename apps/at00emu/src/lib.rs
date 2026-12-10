@@ -6,7 +6,6 @@ use std::path::Path;
 
 use at00emu_core::input::{stick, switch};
 use at00emu_core::{Console as Atari, Input as Held, Settings, System, Video, palette};
-use forge_app::files;
 use forge_app::screen::Screen;
 use forge_app::standalone::{
     Axis, Button, Console, Core, Emulator, Input, Opens, PLAYERS, Setting, Start, Values,
@@ -15,9 +14,6 @@ use forge_app::standalone::{
 const fn button(name: &'static str, pad: &'static str) -> Button {
     Button { name, pad }
 }
-
-/// File extensions recognised inside archives and on disk.
-const EXTENSIONS: &[&str] = &["a26", "a52", "a78", "bin", "rom"];
 
 /// Standard controller and console switches: directions, fire buttons, Game Reset (`start`),
 /// Game Select (`select`).
@@ -49,6 +45,7 @@ static SETTINGS: [Setting; 4] = [
         at_reset: true,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
     Setting {
         name: "tv_type",
@@ -58,6 +55,7 @@ static SETTINGS: [Setting; 4] = [
         at_reset: false,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
     Setting {
         name: "left_difficulty",
@@ -67,6 +65,7 @@ static SETTINGS: [Setting; 4] = [
         at_reset: false,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
     Setting {
         name: "right_difficulty",
@@ -76,6 +75,7 @@ static SETTINGS: [Setting; 4] = [
         at_reset: false,
         on_controls: false,
         excludes: "",
+        per_game: false,
     },
 ];
 
@@ -84,14 +84,14 @@ pub static EMULATOR: Emulator = Emulator {
     name: "at00emu",
     version: env!("CARGO_PKG_VERSION"),
     commit: option_env!("EMUFORGE_BUILD_COMMIT"),
-    files: &["a26", "a52", "a78", "bin", "rom", "zip"],
+    files: &["a26", "a52", "a78", "bin", "rom"],
     buttons: &BUTTONS,
     own_screen: false,
     settings: &SETTINGS,
     help: "\
 Joystick: D-pad or left stick and bottom button (Fire)
 Console switches: Start (Game Reset) and Select (Game Select)",
-    load: |game, start| Ok(Box::new(Game::load(game, start, None)?)),
+    load: |game, start| Ok(Box::new(Game::load(game, start, start.game_name().map(Path::new))?)),
 };
 
 /// Best-effort TV standard from parenthesized or bracketed region tags in a file's name.
@@ -134,11 +134,6 @@ struct Game {
 }
 
 impl Game {
-    fn open(path: &Path, start: &Start) -> Result<Box<dyn Console>, String> {
-        let game = files::read_game(path, EXTENSIONS)?;
-        Ok(Box::new(Self::load(&game, start, Some(path))?))
-    }
-
     fn load(game: &[u8], start: &Start, path: Option<&Path>) -> Result<Self, String> {
         let name = path.and_then(|p| p.file_name()).and_then(|n| n.to_str());
         let video = match start.settings()[0] {
@@ -285,7 +280,7 @@ impl Console for Game {
 }
 
 /// The core as a front end takes it.
-pub static CORE: Core = Core { emulator: &EMULATOR, opens: Opens::Paths(Game::open) };
+pub static CORE: Core = Core { emulator: &EMULATOR, opens: Opens::Files };
 
 /// Desktop metadata (icon and desktop entry).
 pub const DESKTOP: forge_app::desktop::App = forge_app::desktop::App {
@@ -298,7 +293,7 @@ pub const DESKTOP: forge_app::desktop::App = forge_app::desktop::App {
 #[cfg(not(target_os = "android"))]
 pub fn main() -> std::process::ExitCode {
     forge_app::desktop::set(DESKTOP);
-    forge_app::standalone::main_with_paths(&EMULATOR, Game::open)
+    forge_app::standalone::main(&EMULATOR)
 }
 
 /// Android entry point.
@@ -306,5 +301,5 @@ pub fn main() -> std::process::ExitCode {
 #[allow(unsafe_code, reason = "the activity finds the app by this name")]
 #[unsafe(no_mangle)]
 fn android_main(app: forge_app::standalone::AndroidApp) {
-    forge_app::standalone::android_main_with_paths(&EMULATOR, Game::open, app);
+    forge_app::standalone::android_main(&EMULATOR, app);
 }
