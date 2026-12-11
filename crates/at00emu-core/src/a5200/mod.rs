@@ -42,6 +42,8 @@ pub struct Bus {
     /// is 0, standard 5200 joysticks float high to `228` (`$E4`), which games such as *Centipede*
     /// check to distinguish a standard joystick from a Trak-Ball.
     pot_live: [u8; 8],
+    /// Optional explicit POKEY `KBCODE` override from a 5200 keypad overlay or host keyboard.
+    pub keypad_override: Option<u8>,
 }
 
 impl Bus {
@@ -66,6 +68,7 @@ impl Bus {
             pending_pokey: 0,
             prev_key: None,
             pot_live: [114; 8],
+            keypad_override: None,
         };
         bus.sync_pokey_pots();
         bus
@@ -118,7 +121,9 @@ impl Bus {
 
         // Atari 5200 keypad codes (shifted left 1 bit in KBCODE, bits 4..1):
         //   Start = $0C ($18 in KBCODE), Pause = $08 ($10), Reset = $04 ($08).
-        let key_code = if (input.switches & switch::RESET) != 0 {
+        let key_code = if let Some(code) = self.keypad_override {
+            Some(code)
+        } else if (input.switches & switch::RESET) != 0 {
             Some(0x18u8) // Start button (starts virtually every 5200 game!)
         } else if (input.switches & switch::SELECT) != 0 {
             Some(0x10u8) // Pause / Select
@@ -245,6 +250,7 @@ impl Atari5200 {
         self.bus.pending_pokey = 0;
         self.bus.prev_key = None;
         self.bus.pot_live = [114; 8];
+        self.bus.keypad_override = None;
         self.bus.sync_pokey_pots();
         self.cpu.reset();
         self.cpu.step(&mut self.bus);
@@ -328,6 +334,12 @@ impl Atari5200 {
     #[must_use]
     pub fn ram(&self) -> &[u8] {
         &self.bus.ram
+    }
+
+    /// Mutable 16 KB main DRAM slice (for libretro `RETRO_MEMORY_SYSTEM_RAM`).
+    #[must_use]
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.bus.ram
     }
 
     /// Enables or disables headless mode.

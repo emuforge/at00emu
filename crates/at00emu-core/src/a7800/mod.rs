@@ -557,6 +557,18 @@ impl Atari7800 {
         &self.bus.ram
     }
 
+    /// Mutable 4 KB main RAM slice (for libretro `RETRO_MEMORY_SYSTEM_RAM`).
+    #[must_use]
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.bus.ram
+    }
+
+    /// Separate TIA and optional cartridge/XM POKEY mono sample slices from the last frame.
+    #[must_use]
+    pub fn tia_and_pokey_audio(&self) -> Option<(&[i16], &[i16])> {
+        self.bus.cart.pokey.as_ref().map(|p| (self.bus.tia.audio(), p.audio()))
+    }
+
     /// Enables or disables headless mode.
     pub fn set_headless(&mut self, headless: bool) {
         self.bus.maria.headless = headless;

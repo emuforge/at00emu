@@ -148,6 +148,14 @@ impl Console {
         if matches!(rom.len(), 49152 | 131072 | 147456) {
             return System::Atari7800;
         }
+        // Headerless 16 KB / 32 KB / 64 KB Atari 7800 ROMs carry the hardware Maria/region
+        // footer at $FFF8/$FFF9 (0xFF followed by 0xX7 where X >= 4 is the cart start page).
+        if matches!(rom.len(), 16384 | 32768 | 65536) {
+            let n = rom.len();
+            if rom[n - 8] == 0xFF && (rom[n - 7] & 0x0F) == 0x07 && (rom[n - 7] >> 4) >= 4 {
+                return System::Atari7800;
+            }
+        }
         System::Atari2600
     }
 
@@ -261,6 +269,40 @@ impl Console {
             Self::Atari5200(m) => m.ram(),
             Self::Atari7800(m) => m.ram(),
         }
+    }
+
+    /// Mutable main RAM bytes for libretro `RETRO_MEMORY_SYSTEM_RAM`.
+    #[must_use]
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Atari2600(m) => m.ram_mut(),
+            Self::Atari5200(m) => m.ram_mut(),
+            Self::Atari7800(m) => m.ram_mut(),
+        }
+    }
+
+    /// Sets an explicit Atari 5200 POKEY `KBCODE` key press (no-op on 2600 and 7800).
+    pub fn set_5200_keypad(&mut self, kbcode: Option<u8>) {
+        if let Self::Atari5200(m) = self {
+            m.bus.keypad_override = kbcode;
+        }
+    }
+
+    /// Configures the Atari 7800 Expansion Module POKEY (`0` = Auto, `1` = On, `2` = Off).
+    pub fn configure_xm_7800(&mut self, mode: i32) {
+        if let Self::Atari7800(m) = self {
+            match mode {
+                1 => m.bus.cart.set_xm_pokey(true),
+                2 => m.bus.cart.set_xm_pokey(false),
+                _ => {}
+            }
+        }
+    }
+
+    /// Separate TIA and POKEY audio slices on Atari 7800 when a POKEY chip is active.
+    #[must_use]
+    pub fn tia_and_pokey_audio(&self) -> Option<(&[i16], &[i16])> {
+        if let Self::Atari7800(m) = self { m.tia_and_pokey_audio() } else { None }
     }
 
     /// Enables or disables headless mode (no framebuffer writes, identical logic/collisions/audio).

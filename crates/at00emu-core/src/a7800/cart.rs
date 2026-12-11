@@ -160,6 +160,17 @@ impl Cartridge {
         self.pokey_slot
     }
 
+    /// Enables or disables an Expansion Module POKEY mapped at `$0450..=$045F`.
+    pub fn set_xm_pokey(&mut self, enable: bool) {
+        if enable && self.pokey_slot == PokeySlot::None {
+            self.pokey_slot = PokeySlot::At0450;
+            self.pokey = Some(Pokey::new());
+        } else if !enable && self.pokey_slot == PokeySlot::At0450 {
+            self.pokey_slot = PokeySlot::None;
+            self.pokey = None;
+        }
+    }
+
     /// Resets volatile mapper state, extra RAM, and optional POKEY.
     pub fn reset(&mut self) {
         self.bank = 0;

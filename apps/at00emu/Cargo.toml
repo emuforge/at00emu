@@ -13,11 +13,27 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["activity"]
+default = ["activity", "phosphor", "keypad", "palettes", "overscan", "ntsc", "dual_stick"]
 # Android's entry point (`android_main`), for this app's own APK. A front end that links several
 # cores into one library has its own, and turns this off (`default-features = false`).
 activity = []
+# CRT phosphor persistence filter (cures 2600 30 Hz flicker; zero-cost when Off).
+phosphor = ["dep:forge-extra-phosphor"]
+# On-screen L2-held keypad overlay for Atari 5200 and 2600 keypad games.
+keypad = ["dep:forge-keypad"]
+# Alternate Atari 2600 / 7800 color palettes (zero-cost when Standard).
+palettes = []
+# Overscan cropping (zero-cost when Off).
+overscan = ["dep:forge-extra-overscan"]
+# Pure fixed-point NTSC composite / S-Video / color bleed filter (zero-cost when Off).
+ntsc = ["dep:forge-extra-ntsc"]
+# Twin-stick mode mapping P1 right stick onto Port 2 stick (zero-cost when Off).
+dual_stick = []
 
 [dependencies]
 forge-app.workspace = true
 at00emu-core = { path = "../../crates/at00emu-core" }
+forge-extra-phosphor = { workspace = true, optional = true }
+forge-keypad = { workspace = true, optional = true }
+forge-extra-overscan = { workspace = true, optional = true }
+forge-extra-ntsc = { workspace = true, optional = true }

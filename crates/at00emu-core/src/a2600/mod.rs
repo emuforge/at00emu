@@ -354,6 +354,12 @@ impl Atari2600 {
         &self.bus.riot.ram
     }
 
+    /// Mutable 128-byte RIOT RAM slice (for libretro `RETRO_MEMORY_SYSTEM_RAM`).
+    #[must_use]
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.bus.riot.ram
+    }
+
     /// Enables or disables headless mode (skips pixel writes while keeping collisions/audio exact).
     pub fn set_headless(&mut self, headless: bool) {
         self.bus.tia.headless = headless;
