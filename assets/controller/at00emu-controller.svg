@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 260" aria-label="Atari 2600 / 5200 / 7800 joystick controller">
+  <defs>
+    <linearGradient id="atBase" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="atPanel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="atWood" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#78350F"/>
+      <stop offset="50%" stop-color="#92400E"/>
+      <stop offset="100%" stop-color="#78350F"/>
+    </linearGradient>
+    <linearGradient id="atMetal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="50%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="atBoot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle connector cord stub at top of joystick base -->
+  <rect x="163" y="28" width="14" height="22" rx="4" fill="#1E293B" stroke="#94A3B8" stroke-width="1.6"/>
+
+  <!-- Classic square CX40 / 7800 joystick housing -->
+  <rect x="64" y="46" width="204" height="190" rx="18" fill="url(#atBase)" stroke="#CBD5E1" stroke-width="2.2"/>
+  <!-- Signature brand-free orange bezel border trim -->
+  <rect x="74" y="56" width="184" height="170" rx="12" fill="none" stroke="#F97316" stroke-width="1.8" opacity="0.9"/>
+
+  <!-- Primary red-orange Fire button (upper-left) -->
+  <circle cx="104" cy="84" r="18" fill="#0F172A" stroke="#64748B" stroke-width="1.5"/>
+  <circle cx="104" cy="84" r="14" fill="#EF4444" stroke="#FCA5A5" stroke-width="1.8"/>
+  <circle cx="104" cy="84" r="8" fill="#DC2626" opacity="0.65"/>
+
+  <!-- Secondary 7800 / 5200 Fire 2 button (upper-right) -->
+  <circle cx="228" cy="84" r="17" fill="#0F172A" stroke="#64748B" stroke-width="1.5"/>
+  <circle cx="228" cy="84" r="13" fill="#F97316" stroke="#FDBA74" stroke-width="1.8"/>
+  <circle cx="228" cy="84" r="7" fill="#C2410C" opacity="0.65"/>
+
+  <!-- Central recessed circular joystick boot with directional ribs -->
+  <circle cx="166" cy="148" r="52" fill="#0F172A" stroke="#94A3B8" stroke-width="1.8"/>
+  <circle cx="166" cy="148" r="44" fill="url(#atBoot)" stroke="#64748B" stroke-width="1.4"/>
+  <circle cx="166" cy="148" r="33" fill="#1E293B" stroke="#64748B" stroke-width="1.2"/>
+
+  <!-- Directional chevron indicators (Up, Down, Left, Right) -->
+  <polygon points="166,100 160,111 172,111" fill="#F97316" opacity="0.9"/>
+  <polygon points="166,196 160,185 172,185" fill="#F97316" opacity="0.9"/>
+  <polygon points="118,148 129,142 129,154" fill="#F97316" opacity="0.9"/>
+  <polygon points="214,148 203,142 203,154" fill="#F97316" opacity="0.9"/>
+
+  <!-- Hexagonal joystick shaft cap -->
+  <polygon points="166,126 185,137 185,159 166,170 147,159 147,137" fill="#334155" stroke="#CBD5E1" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="166,134 178,141 178,155 166,162 154,155 154,141" fill="#1E293B" stroke="#94A3B8" stroke-width="1.2"/>
+  <circle cx="166" cy="148" r="5" fill="#475569"/>
+
+  <!-- Right-side console switch & 5200/2600 keypad strip -->
+  <rect x="284" y="46" width="84" height="190" rx="14" fill="url(#atPanel)" stroke="#CBD5E1" stroke-width="2"/>
+  <!-- Warm bronze/woodgrain console accent bar -->
+  <rect x="292" y="54" width="68" height="14" rx="4" fill="url(#atWood)" stroke="#B45309" stroke-width="1.2"/>
+
+  <!-- Game Select metallic toggle pill -->
+  <rect x="296" y="82" width="60" height="26" rx="7" fill="#0F172A" stroke="#64748B" stroke-width="1.4"/>
+  <rect x="301" y="87" width="50" height="16" rx="5" fill="url(#atMetal)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <line x1="316" y1="95" x2="336" y2="95" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Game Reset metallic toggle pill -->
+  <rect x="296" y="122" width="60" height="26" rx="7" fill="#0F172A" stroke="#64748B" stroke-width="1.4"/>
+  <rect x="301" y="127" width="50" height="16" rx="5" fill="url(#atMetal)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <circle cx="326" cy="135" r="3.5" fill="#1E293B"/>
+
+  <!-- On-screen 5200 / 2600 Keypad button with crisp 3x4 grid icon -->
+  <rect x="296" y="164" width="60" height="58" rx="9" fill="#0F172A" stroke="#94A3B8" stroke-width="1.8"/>
+  <rect x="304" y="172" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="320.5" y="172" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="337" y="172" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+
+  <rect x="304" y="184" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="320.5" y="184" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="337" y="184" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+
+  <rect x="304" y="196" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="320.5" y="196" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="337" y="196" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+
+  <rect x="304" y="208" width="11" height="8" rx="1.8" fill="#334155" stroke="#94A3B8" stroke-width="0.9"/>
+  <rect x="320.5" y="208" width="11" height="8" rx="1.8" fill="#475569" stroke="#CBD5E1" stroke-width="0.9"/>
+  <rect x="337" y="208" width="11" height="8" rx="1.8" fill="#334155" stroke="#94A3B8" stroke-width="0.9"/>
+</svg>

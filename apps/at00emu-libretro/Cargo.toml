@@ -18,4 +18,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 at00emu = { path = "../at00emu", default-features = false, features = ["phosphor", "keypad", "palettes", "overscan", "ntsc", "dual_stick"] }
+forge-c.workspace = true
 forge-libretro.workspace = true

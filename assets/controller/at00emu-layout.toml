@@ -1,0 +1,107 @@
+version = 1
+emulator = "at00emu"
+viewbox = [400, 260]
+
+[[control]]
+id = "up"
+label = "Up"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.415
+y = 0.408
+r = 0.036
+analog = false
+
+[[control]]
+id = "down"
+label = "Down"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.415
+y = 0.731
+r = 0.036
+analog = false
+
+[[control]]
+id = "left"
+label = "Left"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.310
+y = 0.569
+r = 0.036
+analog = false
+
+[[control]]
+id = "right"
+label = "Right"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.520
+y = 0.569
+r = 0.036
+analog = false
+
+[[control]]
+id = "fire"
+label = "Fire"
+group = "face"
+shape = "circle"
+x = 0.260
+y = 0.323
+r = 0.042
+analog = false
+
+[[control]]
+id = "fire 2"
+label = "Fire 2"
+group = "face"
+shape = "circle"
+x = 0.570
+y = 0.323
+r = 0.040
+analog = false
+
+[[control]]
+id = "select"
+label = "Select"
+group = "center"
+shape = "pill"
+x = 0.815
+y = 0.365
+w = 0.150
+h = 0.100
+analog = false
+
+[[control]]
+id = "reset"
+label = "Reset"
+group = "center"
+shape = "pill"
+x = 0.815
+y = 0.519
+w = 0.150
+h = 0.100
+analog = false
+
+[[control]]
+id = "keypad"
+label = "Keypad"
+group = "center"
+shape = "rect"
+x = 0.815
+y = 0.742
+w = 0.150
+h = 0.223
+analog = false
+
+[[stick]]
+id = "left"
+label = "5200 Analog Stick"
+x_axis = ["stick_left", "stick_right"]
+y_axis = ["stick_down", "stick_up"]
+press = ""
+x = 0.415
+y = 0.569
+r = 0.115
+gate = "circle"
