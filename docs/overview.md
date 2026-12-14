@@ -1,33 +1,36 @@
 # Atari 2600, 7800 and 5200 games
 
-at00emu is an Atari 2600, 7800 and 5200 emulator in Rust, written from scratch under MPL-2.0.
-It opens `.a26`, `.a52`, `.a78`, `.bin`, and `.rom` files, including inside `.zip` archives, and
-includes our own 2 KB Atari 5200 BIOS replacement so no console ROM dump is needed. See
-[Status](status.md) and [How it was made](how-it-was-made.md).
+at00emu is an Atari 2600, 7800, and 5200 emulator written in pure Rust under MPL-2.0. It opens
+`.a26`, `.a52`, `.a78`, `.bin`, and `.rom` cartridge images, including inside `.zip` archives. No
+BIOS dump is needed: at00emu includes our own 2 KB Atari 5200 BIOS replacement and 8x8 font, and
+initializes the Atari 7800 directly into its post-BIOS MARIA state. See [Status](status.md) and
+[How it was made](how-it-was-made.md).
 
 ## Where it comes from
 
-at00emu is our own implementation, written from public hardware documentation, tests, and boundary
-observations — not a port of any other Atari emulator. It builds on emuforge's shared `forge-6502`,
-`forge-riot`, `forge-tia`, and `forge-pokey` crates. [The credits](../ATTRIBUTION.md) name the
-people whose hardware research all of this rests on, with our thanks.
+at00emu is our own implementation, written from public hardware documentation, unit tests, and
+boundary observations rather than ported from another Atari emulator. It builds on emuforge's
+shared `forge-6502`, `forge-riot`, `forge-tia`, and `forge-pokey` crates.
+[The credits](../ATTRIBUTION.md) name the hardware researchers and specifications this work rests
+on, with our thanks.
 
 ## What we added
 
-- **Atari 2600:** bus-cycle-exact 6507, `forge-tia` (asymmetric playfield 2-clock write pipeline,
-  hardware `HMOVE` extra clocking, 15 collision latches, 2-channel polynomial audio, NTSC/PAL
-  palettes), `forge-riot` (O(1) batch-tick interval timer), and hardware-signature detection for
-  20 cartridge mappers including SARA Superchip RAM and Activision DPC (*Pitfall II*).
-- **Atari 7800:** 6502C SALLY with MARIA DMA cycle stealing, all six MARIA display modes (`160A`,
-  `160B`, `320A`, `320B`, `320C`, `320D`), 4-byte and 5-byte extended headers, indirect character
-  mode, Kangaroo mode, Holey DMA, `.a78` and headerless `.bin` board detection (`Flat`,
-  `SuperGame`, `SuperGame+RAM`, `SuperGame+ROM4000`, `Absolute`, `Activision`), and 1:1 TIA +
-  POKEY audio mixing.
-- **Atari 5200:** 6502C SALLY, all 14 ANTIC modes (`HSCROL`/`VSCROL`, P/M DMA, DLIs with cycle-104
-  `WSYNC` release), GTIA (priorities, multicolor players, modes 9/10/11, 16 collision latches),
-  shared `forge-pokey`, 4K–40K cartridges (including 16K 1-chip/2-chip quadrant detection and
-  *Bounty Bob Strikes Back!*), and our own 2 KB BIOS replacement + 8×8 font verified at the
-  boundary via `forge-firmware` ([hw/bios5200.md](hw/bios5200.md)).
-- **Shared apps and tooling:** standalone app (`forge-app`), libretro core (`forge-libretro`),
-  compatibility lab (`forge-sweep`), and developer runner (`at00emu-dev`) running 2,050–4,640 FPS
-  across all three consoles with verified savestate determinism and `--headless` invariance.
+- **Atari 5200 BIOS replacement (no BIOS needed):** our own 2 KB BIOS and 8x8 font in
+  `a5200/bios.rs`, verified at the call boundary with `forge-firmware`
+  ([hw/bios5200.md](hw/bios5200.md)).
+- **Three Atari consoles on shared chips:** bus-cycle-exact 6507/6502C SALLY (`forge-6502`), TIA
+  (`forge-tia`), MOS 6532 RIOT (`forge-riot`), POKEY (`forge-pokey`), MARIA with all six display
+  modes (`160A`..`320D`), and ANTIC/GTIA with all 14 ANTIC modes and cycle-104 `WSYNC` release.
+- **Automatic system and cartridge detection:** detects Atari 2600 (20 bank-switching schemes
+  including SARA Superchip and Activision DPC), Atari 7800 (`.a78` headers and headerless `.bin`
+  boards via MARIA footer and hardware signatures), and Atari 5200 (`4K` to `40K`, including
+  1-chip/2-chip 16K quadrant detection).
+- **Controls, options, and optional extras:** console switches, paddle/driving/Trak-Ball mouse and
+  analog stick support, 7800 Expansion Module POKEY, L2-held virtual 5200/2600 keypad overlay,
+  twin-stick mode, CRT phosphor persistence, alternate color palettes, overscan crop, and NTSC
+  composite filtering ([Using at00emu](using.md)).
+- **Cross-platform builds and cores:** standalone apps for Linux (x86-64/arm64, glibc/musl),
+  universal macOS, Windows x86-64, Android arm64, and iOS arm64; dual-export libretro + `forge-c`
+  core libraries; zero-import WebAssembly (`wasm32`); plus `at00emu-lab` and `at00emu-dev`
+  ([Releasing](releasing.md)).

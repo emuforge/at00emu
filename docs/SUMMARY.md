@@ -2,14 +2,20 @@
 
 [at00emu](README.md)
 
+# Using and building
+
+- [Using at00emu](using.md)
 - [Status](status.md)
 - [Features](features.md)
-- [How it was made](how-it-was-made.md)
 - [Development](development.md)
+- [Releasing](releasing.md)
+- [Releases](releases.md)
 
 # Design
 
 - [Architecture](architecture.md)
+- [Savestates](savestates.md)
+- [How it was made](how-it-was-made.md)
 
 # Hardware and formats
 
