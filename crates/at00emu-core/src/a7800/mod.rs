@@ -272,6 +272,38 @@ impl CpuBus for Bus {
         self.cart.pokey.as_ref().is_some_and(forge_pokey::Pokey::irq)
     }
 
+    #[inline(always)]
+    fn program(&mut self, address: u16) -> Option<[u8; 3]> {
+        match address {
+            0x4000..=0xFFFD => {
+                if (self.inptctrl & 0x04) == 0 && self.bios.is_some() {
+                    return None;
+                }
+                if self.cart.pokey_slot() == cart::PokeySlot::At4000 && address < 0x8000 {
+                    return None;
+                }
+                Some([
+                    self.cart.read(address),
+                    self.cart.read(address + 1),
+                    self.cart.read(address + 2),
+                ])
+            }
+            // Main RAM excluding `$2100..=$21FF` where stack `$0140..=$01FF` aliases.
+            0x1800..=0x20FF | 0x2200..=0x27FD => {
+                let off = usize::from(address - 0x1800);
+                Some([self.ram[off], self.ram[off + 1], self.ram[off + 2]])
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn read_known(&mut self, _address: u16, value: u8) -> u8 {
+        self.advance_maria_clocks(4);
+        self.data_bus = value;
+        value
+    }
+
     #[inline]
     fn read(&mut self, address: u16) -> u8 {
         let slow = matches!(address, 0x0000..=0x001F | 0x0100..=0x011F | 0x0280..=0x02FF | 0x0480..=0x04FF);
@@ -618,5 +650,31 @@ impl Stateful for Atari7800 {
                 self.bus.pending_tia_clocks = 0;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bus_program_guards_pokey_4000_bios_and_aliased_stack() {
+        // 48 KB ROM with POKEY@4000 A78 header (`cart_type = 0x0001`).
+        let mut rom = vec![0u8; 128 + 49152];
+        rom[1..10].copy_from_slice(b"ATARI7800");
+        rom[53..55].copy_from_slice(&0x0001u16.to_be_bytes());
+        rom[128 + 0x4000] = 0xAA;
+        rom[128 + 0x4001] = 0xBB;
+        rom[128 + 0x4002] = 0xCC;
+        let cart = Cartridge::load(&rom).unwrap();
+        let mut bus = Bus::new(cart, VideoStandard::Ntsc);
+
+        // POKEY@4000 region ($4000..$7FFF) returns None; ROM ($8000..$FFFD) returns Some.
+        assert_eq!(bus.program(0x4000), None);
+        assert_eq!(bus.program(0x8000), Some([0xAA, 0xBB, 0xCC]));
+        // Aliased stack ($2100..=$21FF) returns None; non-stack RAM returns Some.
+        assert_eq!(bus.program(0x2140), None);
+        assert!(bus.program(0x1800).is_some());
+        assert!(bus.program(0x2200).is_some());
     }
 }

@@ -87,6 +87,22 @@ pub struct Cartridge {
     rom: Vec<u8>,
     board: Board,
     bank: usize,
+    /// Precomputed byte offset for the currently selected switchable bank.
+    bank_base: usize,
+    /// Precomputed base address for `Board::Flat` (`0x10000 - rom.len()`).
+    flat_base: usize,
+    /// Precomputed number of 16 KB banks (`(rom.len() / 16384).max(1)`).
+    num_banks: usize,
+    /// Precomputed switchable bank count for `Board::SuperGameRom4000`.
+    switch_banks: usize,
+    /// Precomputed offset of the fixed last 16 KB bank (`(num_banks - 1) * 16384`).
+    last_bank_base: usize,
+    /// Precomputed offset of fixed bank 6 at `$4000..$7FFF` (`(num_banks - 2) * 16384`).
+    low_bank_base: usize,
+    /// True when `rom.len()` is whole-bank-aligned and large enough for direct indexing without `%`.
+    rom_aligned: bool,
+    /// Precomputed fixed 8 KB offsets for `Board::Activision` (`$4000`, `$6000`, `$8000`, `$E000`).
+    act_bases: [usize; 4],
     ram: Vec<u8>,
     pokey_slot: PokeySlot,
     /// Optional on-cartridge POKEY sound chip.
@@ -135,10 +151,33 @@ impl Cartridge {
 
         let ram_len = if board == Board::SuperGameRam { 16384 } else { 0 };
         let pokey = if pokey_slot != PokeySlot::None { Some(Pokey::new()) } else { None };
+        let len = payload.len();
+        let num_banks = (len / 16384).max(1);
+        let switch_banks = num_banks.saturating_sub(1).max(1);
+        let rom_aligned = match board {
+            Board::Flat => true,
+            Board::SuperGame | Board::SuperGameRam => len >= 16384 && len.is_multiple_of(16384),
+            Board::SuperGameRom4000 => len >= 32768 && len.is_multiple_of(16384),
+            Board::Absolute => len >= 65536 && len.is_multiple_of(16384),
+            Board::Activision => len >= 131072 && len.is_multiple_of(16384),
+        };
         let mut cart = Self {
             rom: payload.to_vec(),
             board,
             bank: 0,
+            bank_base: 0,
+            flat_base: 0x10000usize.saturating_sub(len),
+            num_banks,
+            switch_banks,
+            last_bank_base: (num_banks - 1) * 16384,
+            low_bank_base: num_banks.saturating_sub(2) * 16384,
+            rom_aligned,
+            act_bases: [
+                len.saturating_sub(24576),
+                len.saturating_sub(32768),
+                len.saturating_sub(8192),
+                len.saturating_sub(16384),
+            ],
             ram: vec![0; ram_len],
             pokey_slot,
             pokey,
@@ -146,6 +185,27 @@ impl Cartridge {
         };
         cart.reset();
         Ok(cart)
+    }
+
+    #[inline(always)]
+    fn sync_bank_base(&mut self) {
+        self.bank_base = match self.board {
+            Board::Flat => 0,
+            Board::SuperGame | Board::SuperGameRam => (self.bank % self.num_banks) * 16384,
+            Board::SuperGameRom4000 => (1 + (self.bank % self.switch_banks)) * 16384,
+            Board::Absolute => (self.bank & 1) * 16384,
+            Board::Activision => (self.bank & 7) * 16384,
+        };
+    }
+
+    #[cold]
+    fn read_rom_unaligned(&self, idx: usize) -> u8 {
+        self.rom[idx % self.rom.len()]
+    }
+
+    #[inline(always)]
+    fn read_rom(&self, idx: usize) -> u8 {
+        if self.rom_aligned { self.rom[idx] } else { self.read_rom_unaligned(idx) }
     }
 
     /// Active cartridge board type.
@@ -174,6 +234,7 @@ impl Cartridge {
     /// Resets volatile mapper state, extra RAM, and optional POKEY.
     pub fn reset(&mut self) {
         self.bank = 0;
+        self.sync_bank_base();
         self.ram.fill(0);
         if let Some(p) = &mut self.pokey {
             p.reset();
@@ -211,43 +272,31 @@ impl Cartridge {
         {
             return p.read(address);
         }
-        let len = self.rom.len();
         match self.board {
             Board::Flat => {
                 // Flat ROMs are right-aligned to `$FFFF`:
                 // 48 KB -> `$4000..$FFFF`, 32 KB -> `$8000..$FFFF`, 16 KB -> `$C000..$FFFF`,
                 // 8 KB -> `$E000..$FFFF`, 4 KB -> `$F000..$FFFF`.
-                let base = 0x10000usize.saturating_sub(len);
-                if usize::from(address) >= base {
-                    self.rom[usize::from(address) - base]
-                } else {
-                    0xFF
-                }
+                let addr = usize::from(address);
+                if addr >= self.flat_base { self.rom[addr - self.flat_base] } else { 0xFF }
             }
             Board::SuperGame => {
-                let num_banks = (len / 16384).max(1);
                 if address >= 0xC000 {
-                    let last = (num_banks - 1) * 16384;
-                    self.rom[last + usize::from(address - 0xC000)]
+                    self.rom[self.last_bank_base + usize::from(address - 0xC000)]
                 } else if address >= 0x8000 {
-                    let b = (self.bank % num_banks) * 16384;
-                    self.rom[b + usize::from(address - 0x8000)]
-                } else if num_banks >= 7 {
+                    self.rom[self.bank_base + usize::from(address - 0x8000)]
+                } else if self.num_banks >= 7 {
                     // Fixed bank 6 mapped at `$4000..$7FFF` on SuperGame ROM carts without RAM.
-                    let b = (num_banks - 2) * 16384;
-                    self.rom[b + usize::from(address - 0x4000)]
+                    self.rom[self.low_bank_base + usize::from(address - 0x4000)]
                 } else {
                     0xFF
                 }
             }
             Board::SuperGameRam => {
-                let num_banks = (len / 16384).max(1);
                 if address >= 0xC000 {
-                    let last = (num_banks - 1) * 16384;
-                    self.rom[last + usize::from(address - 0xC000)]
+                    self.rom[self.last_bank_base + usize::from(address - 0xC000)]
                 } else if address >= 0x8000 {
-                    let b = (self.bank % num_banks) * 16384;
-                    self.rom[b + usize::from(address - 0x8000)]
+                    self.rom[self.bank_base + usize::from(address - 0x8000)]
                 } else {
                     self.ram[usize::from(address - 0x4000)]
                 }
@@ -255,25 +304,20 @@ impl Cartridge {
             Board::SuperGameRom4000 => {
                 // 144 KB (9 × 16 KB): bank 0 fixed at `$4000..$7FFF`, banks 1..8 at `$8000..$BFFF`,
                 // bank 8 fixed at `$C000..$FFFF`.
-                let num_banks = (len / 16384).max(1);
                 if address >= 0xC000 {
-                    let last = (num_banks - 1) * 16384;
-                    self.rom[last + usize::from(address - 0xC000)]
+                    self.rom[self.last_bank_base + usize::from(address - 0xC000)]
                 } else if address >= 0x8000 {
-                    let switch_banks = num_banks.saturating_sub(1).max(1);
-                    let b = (1 + (self.bank % switch_banks)) * 16384;
-                    self.rom[(b + usize::from(address - 0x8000)) % len]
+                    self.read_rom(self.bank_base + usize::from(address - 0x8000))
                 } else {
-                    self.rom[usize::from(address - 0x4000) % len]
+                    self.read_rom(usize::from(address - 0x4000))
                 }
             }
             Board::Absolute => {
                 // 64 KB: `$4000..$7FFF` = bank 0 or 1; `$8000..$BFFF` = bank 2; `$C000..$FFFF` = bank 3.
                 if address >= 0x8000 {
-                    self.rom[(32768 + usize::from(address - 0x8000)) % len]
+                    self.read_rom(32768 + usize::from(address - 0x8000))
                 } else {
-                    let b = (self.bank & 1) * 16384;
-                    self.rom[(b + usize::from(address - 0x4000)) % len]
+                    self.read_rom(self.bank_base + usize::from(address - 0x4000))
                 }
             }
             Board::Activision => {
@@ -285,16 +329,15 @@ impl Cartridge {
                 // - `$E000..$FFFF`: bank 7 lower (`$1C000..$1DFFF`, holds reset vector)
                 let off = usize::from(address);
                 if (0xA000..0xE000).contains(&address) {
-                    let b = (self.bank & 7) * 16384;
-                    self.rom[(b + (off - 0xA000)) % len]
+                    self.read_rom(self.bank_base + (off - 0xA000))
                 } else if address >= 0xE000 {
-                    self.rom[(len.saturating_sub(16384) + (off - 0xE000)) % len]
+                    self.read_rom(self.act_bases[3] + (off - 0xE000))
                 } else if address >= 0x8000 {
-                    self.rom[(len.saturating_sub(8192) + (off - 0x8000)) % len]
+                    self.read_rom(self.act_bases[2] + (off - 0x8000))
                 } else if address >= 0x6000 {
-                    self.rom[(len.saturating_sub(32768) + (off - 0x6000)) % len]
+                    self.read_rom(self.act_bases[1] + (off - 0x6000))
                 } else {
-                    self.rom[(len.saturating_sub(24576) + (off - 0x4000)) % len]
+                    self.read_rom(self.act_bases[0] + (off - 0x4000))
                 }
             }
         }
@@ -315,6 +358,7 @@ impl Cartridge {
             Board::SuperGame | Board::SuperGameRom4000 => {
                 if (0x8000..0xC000).contains(&address) {
                     self.bank = usize::from(value);
+                    self.sync_bank_base();
                 }
             }
             Board::SuperGameRam => {
@@ -322,16 +366,19 @@ impl Cartridge {
                     self.ram[usize::from(address - 0x4000)] = value;
                 } else if (0x8000..0xC000).contains(&address) {
                     self.bank = usize::from(value);
+                    self.sync_bank_base();
                 }
             }
             Board::Absolute => {
                 if (0x8000..0x9000).contains(&address) {
                     self.bank = usize::from(value.wrapping_sub(1) & 1);
+                    self.sync_bank_base();
                 }
             }
             Board::Activision => {
                 if (0xFF80..=0xFF87).contains(&address) {
                     self.bank = usize::from(address & 7);
+                    self.sync_bank_base();
                 }
             }
         }
@@ -354,6 +401,7 @@ impl Stateful for Cartridge {
                     io.fail("savestate 7800 board does not match loaded game");
                 }
                 self.bank = (bank as usize) & 0xFF;
+                self.sync_bank_base();
             }
         });
     }
@@ -435,4 +483,67 @@ fn writes_4000_ram(rom: &[u8]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a78_with_header(cart_type: u16, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; 128 + payload.len()];
+        out[1..10].copy_from_slice(b"ATARI7800");
+        out[53..55].copy_from_slice(&cart_type.to_be_bytes());
+        out[128..].copy_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn cached_bank_bases_switch_and_reload_across_7800_boards() {
+        let make =
+            |n: usize| -> Vec<u8> { (0..n).map(|i| ((i >> 14) ^ (i & 0xFF)) as u8).collect() };
+
+        // SuperGame 128 KB (8 banks)
+        let sg_payload = make(128 * 1024);
+        let mut sg = Cartridge::load(&a78_with_header(0x0002, &sg_payload)).unwrap();
+        sg.write(0x8000, 5);
+        assert_eq!(sg.read(0x8123), sg_payload[5 * 16384 + 0x123]);
+        assert_eq!(sg.read(0xC123), sg_payload[7 * 16384 + 0x123]);
+        assert_eq!(sg.read(0x4123), sg_payload[6 * 16384 + 0x123]);
+
+        // Savestate reload restores cached bank_base
+        let mut save = StateIo::save();
+        sg.state(&mut save);
+        let bytes = save.into_bytes();
+        sg.write(0x8000, 1);
+        assert_eq!(sg.read(0x8123), sg_payload[16384 + 0x123]);
+        let mut load = StateIo::load(bytes);
+        sg.state(&mut load);
+        assert!(load.failed().is_none());
+        assert_eq!(sg.read(0x8123), sg_payload[5 * 16384 + 0x123]);
+
+        // SuperGameRom4000 144 KB (9 banks)
+        let sg144_payload = make(144 * 1024);
+        let mut sg144 = Cartridge::load(&a78_with_header(0x0008, &sg144_payload)).unwrap();
+        sg144.write(0x8000, 3);
+        assert_eq!(sg144.read(0x4010), sg144_payload[0x0010]);
+        assert_eq!(sg144.read(0x8010), sg144_payload[4 * 16384 + 0x0010]);
+        assert_eq!(sg144.read(0xC010), sg144_payload[8 * 16384 + 0x0010]);
+
+        // Absolute 64 KB
+        let abs_payload = make(64 * 1024);
+        let mut abs = Cartridge::load(&a78_with_header(0x0100, &abs_payload)).unwrap();
+        abs.write(0x8000, 2); // bank 1
+        assert_eq!(abs.read(0x4050), abs_payload[16384 + 0x0050]);
+        assert_eq!(abs.read(0x8050), abs_payload[32768 + 0x0050]);
+
+        // Activision 128 KB
+        let act_payload = make(128 * 1024);
+        let mut act = Cartridge::load(&a78_with_header(0x0200, &act_payload)).unwrap();
+        act.write(0xFF83, 0); // bank 3
+        assert_eq!(act.read(0xA020), act_payload[3 * 16384 + 0x0020]);
+        assert_eq!(act.read(0xE020), act_payload[128 * 1024 - 16384 + 0x0020]);
+        assert_eq!(act.read(0x8020), act_payload[128 * 1024 - 8192 + 0x0020]);
+        assert_eq!(act.read(0x6020), act_payload[128 * 1024 - 32768 + 0x0020]);
+        assert_eq!(act.read(0x4020), act_payload[128 * 1024 - 24576 + 0x0020]);
+    }
 }
