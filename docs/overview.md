@@ -22,6 +22,9 @@ on, with our thanks.
 - **Three Atari consoles on shared chips:** bus-cycle-exact 6507/6502C SALLY (`forge-6502`), TIA
   (`forge-tia`), MOS 6532 RIOT (`forge-riot`), POKEY (`forge-pokey`), MARIA with all six display
   modes (`160A`..`320D`), and ANTIC/GTIA with all 14 ANTIC modes and cycle-104 `WSYNC` release.
+  Bit-exact MARIA, ANTIC/GTIA, POKEY, and cartridge optimizations deliver a 1.34x geometric mean
+  speedup on Atari 7800, 1.17x on Atari 5200, and 1.02x on Atari 2600 (1.17x overall across 15
+  titles on Ryzen 9 5950X, 0 diffs across 2,400 frames per title; [Performance](performance.md)).
 - **Automatic system and cartridge detection:** detects Atari 2600 (20 bank-switching schemes
   including SARA Superchip and Activision DPC), Atari 7800 (`.a78` headers and headerless `.bin`
   boards via MARIA footer and hardware signatures), and Atari 5200 (`4K` to `40K`, including

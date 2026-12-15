@@ -21,6 +21,7 @@ at `main`. Per-game test results live in the
 
 - **[Architecture](architecture.md)**: crates, clocks, memory maps, subsystem interactions, lazy batching, and walkthroughs.
 - **[Savestates](savestates.md)**: `forge-state` file envelope and ordered section tables for Atari 2600, 7800, and 5200.
+- **[Performance](performance.md)**: bit-exact cartridge, POKEY, MARIA, and ANTIC/GTIA optimizations and measured A/B timings.
 - **[How it was made](how-it-was-made.md)**: owner decisions, agent work, staged build history, and verification caveats.
 
 ## Hardware and formats
