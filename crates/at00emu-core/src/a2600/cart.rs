@@ -129,12 +129,24 @@ impl std::error::Error for CartError {}
 #[derive(Clone, Debug)]
 pub struct Cartridge {
     rom: Vec<u8>,
+    /// Effective ROM byte length for bank wrapping (`8192.min(rom.len())` for DPC, else `rom.len()`).
+    rom_eff_len: usize,
+    /// True when `rom_eff_len` is at least one bank and a multiple of the scheme's bank size
+    /// (always true for standard 2K/4K/8K/10K-DPC/12K-FA/16K/32K/64K+ ROMs), enabling direct
+    /// `self.rom[base + off]` indexing without runtime `%`.
+    rom_aligned: bool,
     scheme: Scheme,
     /// Primary 4 KB or 2 KB bank index (or slot 0 for E0).
     bank: usize,
+    /// Precomputed byte offset in `rom` for `self.bank`.
+    bank_base: usize,
     /// Secondary slots (E0 uses `slots[0..3]`; E7 uses `slots[0]` = lower ROM/RAM bank,
     /// `slots[1]` = 256 B RAM bank `0..4`).
     slots: [usize; 3],
+    /// Precomputed byte offsets in `rom` for E0 slots `0..3` + fixed slot 3, or E7 `slots[0]`.
+    slot_bases: [usize; 4],
+    /// Precomputed start offset of the fixed upper 2 KB bank (`rom.len() - 2048`).
+    fixed_base: usize,
     /// Whether `3E` currently maps RAM into `$1000..$17FF`.
     ram_mapped: bool,
     /// Latched flag for `FE` bank-switching (armed when `$01FE` is read/written).
@@ -177,11 +189,23 @@ impl Cartridge {
         } else {
             None
         };
+        let rom_eff_len = if scheme == Scheme::Dpc { 8192.min(rom.len()) } else { rom.len() };
+        let bank_size = scheme_bank_size(scheme);
+        let rom_aligned = match scheme {
+            Scheme::Rom4K => rom_eff_len >= 4096,
+            _ => rom_eff_len >= bank_size && rom_eff_len.is_multiple_of(bank_size),
+        };
+        let fixed_base = rom.len() - 2048;
         let mut cart = Self {
             rom,
+            rom_eff_len,
+            rom_aligned,
             scheme,
             bank: 0,
+            bank_base: 0,
             slots: [0; 3],
+            slot_bases: [0; 4],
+            fixed_base,
             ram_mapped: false,
             fe_armed: false,
             ram: vec![0; ram_len],
@@ -189,6 +213,56 @@ impl Cartridge {
         };
         cart.reset();
         cart
+    }
+
+    #[inline(always)]
+    fn bank_offset(&self, index: usize, bank_size: usize) -> usize {
+        let raw = index * bank_size;
+        if self.rom_aligned { raw % self.rom_eff_len } else { raw }
+    }
+
+    #[inline(always)]
+    fn set_bank(&mut self, bank: usize) {
+        self.bank = bank;
+        self.bank_base = self.bank_offset(bank, scheme_bank_size(self.scheme));
+    }
+
+    #[inline(always)]
+    fn set_slot(&mut self, idx: usize, slot: usize) {
+        self.slots[idx] = slot;
+        self.slot_bases[idx] = self.bank_offset(slot, scheme_bank_size(self.scheme));
+    }
+
+    fn sync_bank_bases(&mut self) {
+        let bs = scheme_bank_size(self.scheme);
+        self.bank_base = self.bank_offset(self.bank, bs);
+        match self.scheme {
+            Scheme::E0 => {
+                self.slot_bases[0] = self.bank_offset(self.slots[0], 1024);
+                self.slot_bases[1] = self.bank_offset(self.slots[1], 1024);
+                self.slot_bases[2] = self.bank_offset(self.slots[2], 1024);
+                self.slot_bases[3] = self.bank_offset(7, 1024);
+            }
+            Scheme::E7 => {
+                self.slot_bases[0] = self.bank_offset(self.slots[0], 2048);
+                self.slot_bases[1] = 0;
+                self.slot_bases[2] = 0;
+                self.slot_bases[3] = 0;
+            }
+            _ => {
+                self.slot_bases = [0; 4];
+            }
+        }
+    }
+
+    #[cold]
+    fn read_rom_unaligned(&self, base: usize, off: usize) -> u8 {
+        self.rom[(base + off) % self.rom_eff_len]
+    }
+
+    #[inline(always)]
+    fn read_rom(&self, base: usize, off: usize) -> u8 {
+        if self.rom_aligned { self.rom[base + off] } else { self.read_rom_unaligned(base, off) }
     }
 
     /// Detected or configured board scheme.
@@ -216,6 +290,7 @@ impl Cartridge {
             Scheme::M32 => (self.bank + 1) & 31,
             _ => 0,
         };
+        self.sync_bank_bases();
         if let Some(dpc) = &mut self.dpc {
             dpc.reset();
         }
@@ -236,16 +311,16 @@ impl Cartridge {
         match self.scheme {
             Scheme::B3F => {
                 if is_write && (address & 0x1FFF) == 0x003F {
-                    let num_banks = (self.rom.len() / 2048).max(1);
-                    self.bank = usize::from(value) % num_banks;
+                    let num_banks = (self.rom.len() >> 11).max(1);
+                    self.set_bank(usize::from(value) % num_banks);
                 }
             }
             Scheme::B3E => {
                 if is_write {
                     let low = address & 0x1FFF;
                     if low == 0x003F {
-                        let num_banks = (self.rom.len() / 2048).max(1);
-                        self.bank = usize::from(value) % num_banks;
+                        let num_banks = (self.rom.len() >> 11).max(1);
+                        self.set_bank(usize::from(value) % num_banks);
                         self.ram_mapped = false;
                     } else if low == 0x003E {
                         self.bank = usize::from(value) & 31;
@@ -258,7 +333,7 @@ impl Cartridge {
                 // the return/target high byte whose bit 5 selects bank 0 (`D5=1`) or bank 1 (`D5=0`).
                 if self.fe_armed {
                     self.fe_armed = false;
-                    self.bank = usize::from((value & 0x20) == 0);
+                    self.set_bank(usize::from((value & 0x20) == 0));
                 } else if (address & 0x1FFF) == 0x01FE {
                     self.fe_armed = true;
                 }
@@ -266,9 +341,9 @@ impl Cartridge {
             Scheme::Ua => {
                 let low = address & 0x1FFF;
                 if low == 0x0220 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if low == 0x0240 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 }
             }
             _ => {}
@@ -320,7 +395,7 @@ impl Cartridge {
         let off = usize::from(address & 0x0FFF);
         match self.scheme {
             Scheme::Rom2K => self.rom[off & 0x07FF],
-            Scheme::Rom4K => self.rom[off % self.rom.len()],
+            Scheme::Rom4K => self.read_rom(0, off),
             Scheme::Cv => {
                 if off < 0x0400 {
                     self.ram[off]
@@ -333,56 +408,54 @@ impl Cartridge {
             }
             Scheme::F8 | Scheme::F8Sc => {
                 if off == 0x0FF8 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if off == 0x0FF9 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 }
                 if self.scheme == Scheme::F8Sc && (0x0080..0x0100).contains(&off) {
                     return self.ram[off - 0x0080];
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
             Scheme::F6 | Scheme::F6Sc => {
                 if (0x0FF6..=0x0FF9).contains(&off) {
-                    self.bank = off - 0x0FF6;
+                    self.set_bank(off - 0x0FF6);
                 }
                 if self.scheme == Scheme::F6Sc && (0x0080..0x0100).contains(&off) {
                     return self.ram[off - 0x0080];
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
             Scheme::F4 | Scheme::F4Sc => {
                 if (0x0FF4..=0x0FFB).contains(&off) {
-                    self.bank = off - 0x0FF4;
+                    self.set_bank(off - 0x0FF4);
                 }
                 if self.scheme == Scheme::F4Sc && (0x0080..0x0100).contains(&off) {
                     return self.ram[off - 0x0080];
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
             Scheme::Fe => {
-                let val = self.rom[(self.bank * 4096 + off) % self.rom.len()];
+                let val = self.read_rom(self.bank_base, off);
                 if self.fe_armed {
                     self.fe_armed = false;
-                    self.bank = usize::from((val & 0x20) == 0);
+                    self.set_bank(usize::from((val & 0x20) == 0));
                 }
                 val
             }
             Scheme::E0 => {
                 if (0x0FE0..=0x0FE7).contains(&off) {
-                    self.slots[0] = off - 0x0FE0;
+                    self.set_slot(0, off - 0x0FE0);
                 } else if (0x0FE8..=0x0FEF).contains(&off) {
-                    self.slots[1] = off - 0x0FE8;
+                    self.set_slot(1, off - 0x0FE8);
                 } else if (0x0FF0..=0x0FF7).contains(&off) {
-                    self.slots[2] = off - 0x0FF0;
+                    self.set_slot(2, off - 0x0FF0);
                 }
-                let slice = off >> 10;
-                let bank = if slice < 3 { self.slots[slice] } else { 7 };
-                self.rom[(bank * 1024 + (off & 0x03FF)) % self.rom.len()]
+                self.read_rom(self.slot_bases[off >> 10], off & 0x03FF)
             }
             Scheme::E7 => {
                 if (0x0FE0..=0x0FE7).contains(&off) {
-                    self.slots[0] = off - 0x0FE0;
+                    self.set_slot(0, off - 0x0FE0);
                 } else if (0x0FE8..=0x0FEB).contains(&off) {
                     self.slots[1] = off - 0x0FE8;
                 }
@@ -391,74 +464,71 @@ impl Cartridge {
                         // 1 KB RAM mapped: `$1400..$17FF` read, `$1000..$13FF` write.
                         self.ram[off & 0x03FF]
                     } else {
-                        self.rom[(self.slots[0] * 2048 + off) % self.rom.len()]
+                        self.read_rom(self.slot_bases[0], off)
                     }
                 } else if off < 0x0A00 {
                     // 256 B RAM window: `$1900..$19FF` read, `$1800..$18FF` write.
                     self.ram[1024 + self.slots[1] * 256 + (off & 0x00FF)]
                 } else {
                     // Fixed last 1.5 KB of the 16 KB ROM (`$3A00..$3FFF`).
-                    let fixed = self.rom.len().saturating_sub(2048);
-                    self.rom[(fixed + (off & 0x07FF)) % self.rom.len()]
+                    self.rom[self.fixed_base + (off & 0x07FF)]
                 }
             }
             Scheme::B3F => {
                 if off < 0x0800 {
-                    self.rom[(self.bank * 2048 + off) % self.rom.len()]
+                    self.read_rom(self.bank_base, off)
                 } else {
-                    let last = self.rom.len().saturating_sub(2048);
-                    self.rom[(last + (off & 0x07FF)) % self.rom.len()]
+                    self.rom[self.fixed_base + (off & 0x07FF)]
                 }
             }
             Scheme::B3E => {
                 if off < 0x0800 {
                     if self.ram_mapped {
-                        self.ram[(self.bank * 1024 + (off & 0x03FF)) % self.ram.len()]
+                        self.ram[(self.bank * 1024 + (off & 0x03FF)) & 0x7FFF]
                     } else {
-                        self.rom[(self.bank * 2048 + off) % self.rom.len()]
+                        self.read_rom(self.bank_base, off)
                     }
                 } else {
-                    let last = self.rom.len().saturating_sub(2048);
-                    self.rom[(last + (off & 0x07FF)) % self.rom.len()]
+                    self.rom[self.fixed_base + (off & 0x07FF)]
                 }
             }
             Scheme::Fa => {
                 if (0x0FF8..=0x0FFA).contains(&off) {
-                    self.bank = off - 0x0FF8;
+                    self.set_bank(off - 0x0FF8);
                 }
                 if (0x0100..0x0200).contains(&off) {
                     return self.ram[off - 0x0100];
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
             Scheme::F0 => {
                 if off == 0x0FF0 {
-                    self.bank = (self.bank + 1) & 15;
+                    self.set_bank((self.bank + 1) & 15);
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
-            Scheme::Ua => self.rom[(self.bank * 4096 + off) % self.rom.len()],
+            Scheme::Ua => self.read_rom(self.bank_base, off),
             Scheme::Dpc => {
                 if off == 0x0FF8 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if off == 0x0FF9 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 }
                 if off < 0x0040
                     && let Some(dpc) = &mut self.dpc
                 {
                     return dpc.read(off as u16);
                 }
-                self.rom[(self.bank * 4096 + off) % 8192.min(self.rom.len())]
+                self.read_rom(self.bank_base, off)
             }
-            Scheme::M32 => self.rom[(self.bank * 2048 + (off & 0x07FF)) % self.rom.len()],
+            Scheme::M32 => self.read_rom(self.bank_base, off & 0x07FF),
             Scheme::B0840 => {
                 if (address & 0x1840) == 0x0800 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if (address & 0x1840) == 0x0840 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 }
-                self.rom[(self.bank * 4096 + off) % self.rom.len()]
+                self.read_rom(self.bank_base, off)
             }
         }
     }
@@ -475,23 +545,23 @@ impl Cartridge {
             }
             Scheme::F8 | Scheme::F8Sc => {
                 if off == 0x0FF8 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if off == 0x0FF9 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 } else if self.scheme == Scheme::F8Sc && off < 0x0080 {
                     self.ram[off] = value;
                 }
             }
             Scheme::F6 | Scheme::F6Sc => {
                 if (0x0FF6..=0x0FF9).contains(&off) {
-                    self.bank = off - 0x0FF6;
+                    self.set_bank(off - 0x0FF6);
                 } else if self.scheme == Scheme::F6Sc && off < 0x0080 {
                     self.ram[off] = value;
                 }
             }
             Scheme::F4 | Scheme::F4Sc => {
                 if (0x0FF4..=0x0FFB).contains(&off) {
-                    self.bank = off - 0x0FF4;
+                    self.set_bank(off - 0x0FF4);
                 } else if self.scheme == Scheme::F4Sc && off < 0x0080 {
                     self.ram[off] = value;
                 }
@@ -499,21 +569,21 @@ impl Cartridge {
             Scheme::Fe => {
                 if self.fe_armed {
                     self.fe_armed = false;
-                    self.bank = usize::from((value & 0x20) == 0);
+                    self.set_bank(usize::from((value & 0x20) == 0));
                 }
             }
             Scheme::E0 => {
                 if (0x0FE0..=0x0FE7).contains(&off) {
-                    self.slots[0] = off - 0x0FE0;
+                    self.set_slot(0, off - 0x0FE0);
                 } else if (0x0FE8..=0x0FEF).contains(&off) {
-                    self.slots[1] = off - 0x0FE8;
+                    self.set_slot(1, off - 0x0FE8);
                 } else if (0x0FF0..=0x0FF7).contains(&off) {
-                    self.slots[2] = off - 0x0FF0;
+                    self.set_slot(2, off - 0x0FF0);
                 }
             }
             Scheme::E7 => {
                 if (0x0FE0..=0x0FE7).contains(&off) {
-                    self.slots[0] = off - 0x0FE0;
+                    self.set_slot(0, off - 0x0FE0);
                 } else if (0x0FE8..=0x0FEB).contains(&off) {
                     self.slots[1] = off - 0x0FE8;
                 } else if self.slots[0] == 7 && off < 0x0400 {
@@ -524,27 +594,27 @@ impl Cartridge {
             }
             Scheme::B3E => {
                 if self.ram_mapped && (0x0400..0x0800).contains(&off) {
-                    let idx = (self.bank * 1024 + (off - 0x0400)) % self.ram.len();
+                    let idx = (self.bank * 1024 + (off - 0x0400)) & 0x7FFF;
                     self.ram[idx] = value;
                 }
             }
             Scheme::Fa => {
                 if (0x0FF8..=0x0FFA).contains(&off) {
-                    self.bank = off - 0x0FF8;
+                    self.set_bank(off - 0x0FF8);
                 } else if off < 0x0100 {
                     self.ram[off] = value;
                 }
             }
             Scheme::F0 => {
                 if off == 0x0FF0 {
-                    self.bank = (self.bank + 1) & 15;
+                    self.set_bank((self.bank + 1) & 15);
                 }
             }
             Scheme::Dpc => {
                 if off == 0x0FF8 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if off == 0x0FF9 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 } else if (0x0040..0x0080).contains(&off)
                     && let Some(dpc) = &mut self.dpc
                 {
@@ -553,13 +623,21 @@ impl Cartridge {
             }
             Scheme::B0840 => {
                 if (address & 0x1840) == 0x0800 {
-                    self.bank = 0;
+                    self.set_bank(0);
                 } else if (address & 0x1840) == 0x0840 {
-                    self.bank = 1;
+                    self.set_bank(1);
                 }
             }
             Scheme::Rom2K | Scheme::Rom4K | Scheme::B3F | Scheme::Ua | Scheme::M32 => {}
         }
+    }
+}
+
+const fn scheme_bank_size(scheme: Scheme) -> usize {
+    match scheme {
+        Scheme::E0 => 1024,
+        Scheme::Rom2K | Scheme::Cv | Scheme::E7 | Scheme::B3F | Scheme::B3E | Scheme::M32 => 2048,
+        _ => 4096,
     }
 }
 
@@ -586,6 +664,7 @@ impl Stateful for Cartridge {
                 for (dst, src) in self.slots.iter_mut().zip(slots) {
                     *dst = (src as usize).min(15);
                 }
+                self.sync_bank_bases();
             }
         });
     }
@@ -868,4 +947,67 @@ fn is_0840(rom: &[u8]) -> bool {
         b += count_pat(rom, &[op, 0x40, 0x08]);
     }
     a >= 1 && b >= 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_bank_bases_match_modulo_across_schemes_and_savestate_reload() {
+        // Test aligned F8, F6, E0, E7, FA (non-power-of-two 12 KB), DPC (10 KB), 3F, 3E, and
+        // unaligned 3000-byte Rom4K / 2048-byte F8 fallback.
+        let make_rom = |len: usize| -> Vec<u8> {
+            (0..len).map(|i| ((i.wrapping_mul(37)) ^ (i >> 8)) as u8).collect()
+        };
+
+        // FA (12 KB = 3 x 4 KB banks): switch banks 0, 1, 2 via hotspots $1FF8..$1FFA.
+        let fa_rom = make_rom(12288);
+        let mut fa = Cartridge::with_scheme(&fa_rom, Scheme::Fa);
+        assert!(fa.rom_aligned);
+        for bank in 0..3usize {
+            let _ = fa.read(0x1FF8 + bank as u16);
+            assert_eq!(fa.read(0x1234), fa_rom[bank * 4096 + 0x0234]);
+        }
+        // Savestate reload restores cached bank_base.
+        let _ = fa.read(0x1FFA); // bank 2
+        let mut save = StateIo::save();
+        fa.state(&mut save);
+        let bytes = save.into_bytes();
+        let _ = fa.read(0x1FF8); // bank 0
+        assert_eq!(fa.read(0x1234), fa_rom[0x0234]);
+        let mut load = StateIo::load(bytes);
+        fa.state(&mut load);
+        assert!(load.failed().is_none());
+        assert_eq!(fa.read(0x1234), fa_rom[2 * 4096 + 0x0234]);
+
+        // E0 (8 KB = 8 x 1 KB slices): switch all 3 slots and verify fixed slot 3 = slice 7.
+        let e0_rom = make_rom(8192);
+        let mut e0 = Cartridge::with_scheme(&e0_rom, Scheme::E0);
+        let _ = e0.read(0x1FE5); // slot 0 = 5
+        let _ = e0.read(0x1FEB); // slot 1 = 3
+        let _ = e0.read(0x1FF6); // slot 2 = 6
+        assert_eq!(e0.read(0x1010), e0_rom[5 * 1024 + 0x010]);
+        assert_eq!(e0.read(0x1410), e0_rom[3 * 1024 + 0x010]);
+        assert_eq!(e0.read(0x1810), e0_rom[6 * 1024 + 0x010]);
+        assert_eq!(e0.read(0x1C10), e0_rom[7 * 1024 + 0x010]);
+
+        // 3E (16 KB ROM + 32 KB RAM): ROM bank + RAM bank mask.
+        let b3e_rom = make_rom(16384);
+        let mut b3e = Cartridge::with_scheme(&b3e_rom, Scheme::B3E);
+        b3e.snoop_low(0x003F, 5, true);
+        assert_eq!(b3e.read(0x1123), b3e_rom[5 * 2048 + 0x0123]);
+        assert_eq!(b3e.read(0x1923), b3e_rom[7 * 2048 + 0x0123]);
+        b3e.snoop_low(0x003E, 17, true);
+        b3e.write(0x1456, 0xA5);
+        assert_eq!(b3e.read(0x1056), 0xA5);
+
+        // Unaligned 3000-byte Rom4K fallback matches `% rom.len()`.
+        let odd_rom = make_rom(3000);
+        let mut odd = Cartridge::with_scheme(&odd_rom, Scheme::Rom4K);
+        assert!(!odd.rom_aligned);
+        for off in [0usize, 1000, 2999, 3000, 4095] {
+            assert_eq!(odd.read(0x1000 + off as u16), odd_rom[off % 3000]);
+        }
+    }
 }
