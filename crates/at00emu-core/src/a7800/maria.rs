@@ -242,9 +242,11 @@ impl Maria {
             dma_clocks += 12;
         }
 
-        // Render the Display List into the scanline buffer (or just count DMA cycles when headless).
-        let mut line_buf = [0u8; WIDTH];
-        let mut written = [false; WIDTH];
+        let render = !self.headless && visible;
+        if render {
+            self.frame_buf[y * WIDTH..(y + 1) * WIDTH].fill(bg);
+        }
+
         let rm = self.ctrl & 0x03;
         // CTRL bit 4 (CW): 0 = 1 byte per character, 1 = 2 bytes per character.
         let cw_two_bytes = (self.ctrl & 0x10) != 0;
@@ -284,80 +286,42 @@ impl Maria {
                 (b0, b2, pal, w, b3, false)
             };
 
-            if !self.headless {
-                let mut x_cursor = u16::from(xpos) * 2; // 0..510 (wraps mod 512)
-                if indirect {
-                    let map_base = u16::from_be_bytes([high, low]);
-                    let char_hi = self.chbase.wrapping_add(self.zone_offset);
-                    for i in 0..width {
-                        let ch_code = read_mem(map_base.wrapping_add(u16::from(i)));
-                        dma_clocks += 3;
-                        let addr0 = u16::from_be_bytes([char_hi, ch_code]);
-                        let d0 = self.read_holey(addr0, &mut read_mem);
-                        dma_clocks += 3;
-                        self.draw_byte(
-                            d0,
-                            rm,
-                            write_mode,
-                            kangaroo,
-                            pal,
-                            &mut x_cursor,
-                            &mut line_buf,
-                            &mut written,
-                        );
-                        if cw_two_bytes {
-                            let addr1 = u16::from_be_bytes([char_hi, ch_code.wrapping_add(1)]);
-                            let d1 = self.read_holey(addr1, &mut read_mem);
-                            dma_clocks += 3;
-                            self.draw_byte(
-                                d1,
-                                rm,
-                                write_mode,
-                                kangaroo,
-                                pal,
-                                &mut x_cursor,
-                                &mut line_buf,
-                                &mut written,
-                            );
-                        }
-                    }
-                } else {
-                    let gfx_hi = high.wrapping_add(self.zone_offset);
-                    for i in 0..width {
-                        let addr = u16::from_be_bytes([gfx_hi, low.wrapping_add(i)]);
-                        let d = self.read_holey(addr, &mut read_mem);
-                        dma_clocks += 3;
-                        self.draw_byte(
-                            d,
-                            rm,
-                            write_mode,
-                            kangaroo,
-                            pal,
-                            &mut x_cursor,
-                            &mut line_buf,
-                            &mut written,
-                        );
-                    }
-                }
+            let fetches = if indirect {
+                u32::from(width) * if cw_two_bytes { 3 } else { 2 }
             } else {
-                // Headless: still charge accurate DMA clocks so CPU timing is invariant.
-                let fetches = if indirect {
-                    u32::from(width) * if cw_two_bytes { 3 } else { 2 }
-                } else {
-                    u32::from(width)
-                };
-                dma_clocks += fetches * 3;
+                u32::from(width)
+            };
+            dma_clocks += fetches * 3;
+
+            if render {
+                let row: &mut [u8; WIDTH] = (&mut self.frame_buf[y * WIDTH..(y + 1) * WIDTH])
+                    .try_into()
+                    .expect("WIDTH row");
+                let x_cursor = u16::from(xpos) * 2; // 0..510 (wraps mod 512)
+                draw_object(
+                    &self.palette,
+                    bg,
+                    self.zone_h16,
+                    self.zone_h8,
+                    self.zone_offset,
+                    self.chbase,
+                    rm,
+                    write_mode,
+                    kangaroo,
+                    cw_two_bytes,
+                    indirect,
+                    low,
+                    high,
+                    pal,
+                    width,
+                    x_cursor,
+                    row,
+                    &mut read_mem,
+                );
             }
 
             if dma_clocks >= 412 {
                 break;
-            }
-        }
-
-        if !self.headless && visible {
-            let row = &mut self.frame_buf[y * WIDTH..(y + 1) * WIDTH];
-            for x in 0..WIDTH {
-                row[x] = if written[x] { line_buf[x] } else { bg };
             }
         }
 
@@ -398,154 +362,336 @@ impl Maria {
         self.zone_offset = b0 & 0x0F;
         self.dl_addr = u16::from_be_bytes([b1, b2]);
     }
+}
 
-    #[inline(always)]
-    fn read_holey<F>(&self, addr: u16, read_mem: &mut F) -> u8
-    where
-        F: FnMut(u16) -> u8,
-    {
-        if (self.zone_h16 && (addr & 0x9000) == 0x9000)
-            || (self.zone_h8 && (addr & 0x8800) == 0x8800)
-        {
-            0x00
-        } else {
-            read_mem(addr)
+#[inline(always)]
+fn read_holey<F: FnMut(u16) -> u8>(
+    zone_h16: bool,
+    zone_h8: bool,
+    addr: u16,
+    read_mem: &mut F,
+) -> u8 {
+    if (zone_h16 && (addr & 0x9000) == 0x9000) || (zone_h8 && (addr & 0x8800) == 0x8800) {
+        0x00
+    } else {
+        read_mem(addr)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn for_each_object_byte<F: FnMut(u16) -> u8, D: FnMut(u8)>(
+    zone_h16: bool,
+    zone_h8: bool,
+    zone_offset: u8,
+    chbase: u8,
+    cw_two_bytes: bool,
+    indirect: bool,
+    low: u8,
+    high: u8,
+    width: u8,
+    read_mem: &mut F,
+    mut draw: D,
+) {
+    if indirect {
+        let map_base = u16::from_be_bytes([high, low]);
+        let char_hi = chbase.wrapping_add(zone_offset);
+        for i in 0..width {
+            let ch_code = read_mem(map_base.wrapping_add(u16::from(i)));
+            let d0 =
+                read_holey(zone_h16, zone_h8, u16::from_be_bytes([char_hi, ch_code]), read_mem);
+            draw(d0);
+            if cw_two_bytes {
+                let d1 = read_holey(
+                    zone_h16,
+                    zone_h8,
+                    u16::from_be_bytes([char_hi, ch_code.wrapping_add(1)]),
+                    read_mem,
+                );
+                draw(d1);
+            }
+        }
+    } else {
+        let gfx_hi = high.wrapping_add(zone_offset);
+        for i in 0..width {
+            let addr = u16::from_be_bytes([gfx_hi, low.wrapping_add(i)]);
+            let d = read_holey(zone_h16, zone_h8, addr, read_mem);
+            draw(d);
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
-    fn draw_byte(
-        &self,
-        data: u8,
-        rm: u8,
-        wm: bool,
-        kangaroo: bool,
-        pal: usize,
-        x_cursor: &mut u16,
-        line_buf: &mut [u8; WIDTH],
-        written: &mut [bool; WIDTH],
-    ) {
-        let bg = self.backgrnd >> 1;
-        match (rm, wm) {
-            // 160A: 4 pixels/byte, 2 dots wide each.
-            (0, false) => {
-                for shift in [6, 4, 2, 0] {
-                    let c = usize::from((data >> shift) & 3);
-                    let x = usize::from(*x_cursor);
-                    *x_cursor = (*x_cursor + 2) & 0x1FF;
-                    if c != 0 || kangaroo {
-                        let color = if c == 0 { bg } else { self.palette[pal][c] >> 1 };
-                        if x < WIDTH {
-                            line_buf[x] = color;
-                            written[x] = true;
+/// Renders one Display List object directly into `row`, hoisting `(rm, wm)` dispatch and palette
+/// shifts out of the inner byte loop.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn draw_object<F: FnMut(u16) -> u8>(
+    palette: &[[u8; 4]; 8],
+    bg: u8,
+    zone_h16: bool,
+    zone_h8: bool,
+    zone_offset: u8,
+    chbase: u8,
+    rm: u8,
+    wm: bool,
+    kangaroo: bool,
+    cw_two_bytes: bool,
+    indirect: bool,
+    low: u8,
+    high: u8,
+    pal: usize,
+    width: u8,
+    mut x_cursor: u16,
+    row: &mut [u8; WIDTH],
+    read_mem: &mut F,
+) {
+    match (rm, wm) {
+        // 160A: 4 pixels/byte, 2 dots wide each.
+        (0, false) => {
+            let p = [bg, palette[pal][1] >> 1, palette[pal][2] >> 1, palette[pal][3] >> 1];
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        return;
+                    }
+                    let x0 = usize::from(x_cursor);
+                    if x0 <= WIDTH - 8 {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        let dst = &mut row[x0..x0 + 8];
+                        for (idx, shift) in [6, 4, 2, 0].into_iter().enumerate() {
+                            let c = usize::from((data >> shift) & 3);
+                            if c != 0 || kangaroo {
+                                let color = p[c];
+                                dst[idx * 2] = color;
+                                dst[idx * 2 + 1] = color;
+                            }
                         }
-                        if x + 1 < WIDTH {
-                            line_buf[x + 1] = color;
-                            written[x + 1] = true;
+                    } else {
+                        for shift in [6, 4, 2, 0] {
+                            let c = usize::from((data >> shift) & 3);
+                            let x = usize::from(x_cursor);
+                            x_cursor = (x_cursor + 2) & 0x1FF;
+                            if c != 0 || kangaroo {
+                                let color = p[c];
+                                if x < WIDTH {
+                                    row[x] = color;
+                                }
+                                if x + 1 < WIDTH {
+                                    row[x + 1] = color;
+                                }
+                            }
                         }
                     }
-                }
-            }
-            // 160B: 2 pixels/byte (12 colors + transparent), 2 dots wide each.
-            (0, true) => {
-                // Left pixel: color = bits 7,6; palette_lo = bits 3,2.
-                // Right pixel: color = bits 5,4; palette_lo = bits 1,0.
-                let pixels =
-                    [(((data >> 6) & 3), ((data >> 2) & 3)), (((data >> 4) & 3), (data & 3))];
-                for (c, p_lo) in pixels {
-                    let x = usize::from(*x_cursor);
-                    *x_cursor = (*x_cursor + 2) & 0x1FF;
-                    if c != 0 || kangaroo {
-                        let eff_pal = (pal & 4) | usize::from(p_lo);
-                        let color =
-                            if c == 0 { bg } else { self.palette[eff_pal][usize::from(c)] >> 1 };
-                        if x < WIDTH {
-                            line_buf[x] = color;
-                            written[x] = true;
-                        }
-                        if x + 1 < WIDTH {
-                            line_buf[x + 1] = color;
-                            written[x + 1] = true;
-                        }
+                },
+            );
+        }
+        // 160B: 2 pixels/byte (12 colors + transparent), 2 dots wide each.
+        (0, true) => {
+            let pal_hi = pal & 4;
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo {
+                        x_cursor = (x_cursor + 4) & 0x1FF;
+                        return;
                     }
-                }
-            }
-            // 320A: 8 single-bit pixels/byte using PxC2.
-            (3, false) => {
-                let fg = self.palette[pal][2] >> 1;
-                for bit in (0..8).rev() {
-                    let x = usize::from(*x_cursor);
-                    *x_cursor = (*x_cursor + 1) & 0x1FF;
-                    let on = ((data >> bit) & 1) != 0;
-                    if (on || kangaroo) && x < WIDTH {
-                        line_buf[x] = if on { fg } else { bg };
-                        written[x] = true;
-                    }
-                }
-            }
-            // 320B: 4 2-bit pixels/byte (hi nibble = bit 1, lo nibble = bit 0).
-            (2, true) => {
-                let p = [
-                    usize::from(((data >> 6) & 2) | ((data >> 3) & 1)),
-                    usize::from(((data >> 5) & 2) | ((data >> 2) & 1)),
-                    usize::from(((data >> 4) & 2) | ((data >> 1) & 1)),
-                    usize::from(((data >> 3) & 2) | (data & 1)),
-                ];
-                for pair in 0..2 {
-                    let c0 = p[pair * 2];
-                    let c1 = p[pair * 2 + 1];
-                    let pair_opaque = kangaroo || c0 != 0 || c1 != 0;
-                    for c in [c0, c1] {
-                        let x = usize::from(*x_cursor);
-                        *x_cursor = (*x_cursor + 1) & 0x1FF;
-                        if pair_opaque && x < WIDTH {
-                            line_buf[x] = if c == 0 { bg } else { self.palette[pal][c] >> 1 };
-                            written[x] = true;
+                    let pixels =
+                        [(((data >> 6) & 3), ((data >> 2) & 3)), (((data >> 4) & 3), (data & 3))];
+                    for (c, p_lo) in pixels {
+                        let x = usize::from(x_cursor);
+                        x_cursor = (x_cursor + 2) & 0x1FF;
+                        if c != 0 || kangaroo {
+                            let eff_pal = pal_hi | usize::from(p_lo);
+                            let color =
+                                if c == 0 { bg } else { palette[eff_pal][usize::from(c)] >> 1 };
+                            if x < WIDTH {
+                                row[x] = color;
+                            }
+                            if x + 1 < WIDTH {
+                                row[x + 1] = color;
+                            }
                         }
                     }
-                }
-            }
-            // 320C: 4 1-bit pixels in high nibble, 2-bit palette selector pairs in low nibble.
-            (3, true) => {
-                let p_left = (pal & 4) | usize::from((data >> 2) & 3);
-                let p_right = (pal & 4) | usize::from(data & 3);
-                for i in 0..4 {
-                    let on = ((data >> (7 - i)) & 1) != 0;
-                    let ep = if i < 2 { p_left } else { p_right };
-                    let color = if on { self.palette[ep][2] >> 1 } else { bg };
-                    // Each of the 4 pixels in 320C is 2 dots wide (actually 1 dot each for 4 pixels
-                    // or 2 dots? Per 7800 Software Guide, 320C draws 4 2-dot pixels per byte).
-                    let x = usize::from(*x_cursor);
-                    *x_cursor = (*x_cursor + 2) & 0x1FF;
-                    if on || kangaroo {
-                        if x < WIDTH {
-                            line_buf[x] = color;
-                            written[x] = true;
+                },
+            );
+        }
+        // 320A: 8 single-bit pixels/byte using PxC2.
+        (3, false) => {
+            let fg = palette[pal][2] >> 1;
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        return;
+                    }
+                    let x0 = usize::from(x_cursor);
+                    if x0 <= WIDTH - 8 {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        let dst = &mut row[x0..x0 + 8];
+                        for (i, slot) in dst.iter_mut().enumerate() {
+                            let on = ((data >> (7 - i)) & 1) != 0;
+                            if on || kangaroo {
+                                *slot = if on { fg } else { bg };
+                            }
                         }
-                        if x + 1 < WIDTH {
-                            line_buf[x + 1] = color;
-                            written[x + 1] = true;
+                    } else {
+                        for bit in (0..8).rev() {
+                            let x = usize::from(x_cursor);
+                            x_cursor = (x_cursor + 1) & 0x1FF;
+                            let on = ((data >> bit) & 1) != 0;
+                            if (on || kangaroo) && x < WIDTH {
+                                row[x] = if on { fg } else { bg };
+                            }
                         }
                     }
-                }
-            }
-            // 320D: 8 1-bit pixels/byte; color index combined with palette bits 1:0.
-            _ => {
-                let c_odd = usize::from((pal & 1) as u8);
-                let c_even = usize::from(((pal >> 1) & 1) as u8);
-                let eff_pal = pal & 4;
-                for i in 0..8 {
-                    let bit = usize::from((data >> (7 - i)) & 1);
-                    let c = (bit << 1) | if (i & 1) == 0 { c_even } else { c_odd };
-                    let x = usize::from(*x_cursor);
-                    *x_cursor = (*x_cursor + 1) & 0x1FF;
-                    if (c != 0 || kangaroo) && x < WIDTH {
-                        line_buf[x] = if c == 0 { bg } else { self.palette[eff_pal][c] >> 1 };
-                        written[x] = true;
+                },
+            );
+        }
+        // 320B: 4 2-bit pixels/byte (hi nibble = bit 1, lo nibble = bit 0).
+        (2, true) => {
+            let p_col = [bg, palette[pal][1] >> 1, palette[pal][2] >> 1, palette[pal][3] >> 1];
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo {
+                        x_cursor = (x_cursor + 4) & 0x1FF;
+                        return;
                     }
-                }
-            }
+                    let p = [
+                        usize::from(((data >> 6) & 2) | ((data >> 3) & 1)),
+                        usize::from(((data >> 5) & 2) | ((data >> 2) & 1)),
+                        usize::from(((data >> 4) & 2) | ((data >> 1) & 1)),
+                        usize::from(((data >> 3) & 2) | (data & 1)),
+                    ];
+                    for pair in 0..2 {
+                        let c0 = p[pair * 2];
+                        let c1 = p[pair * 2 + 1];
+                        let pair_opaque = kangaroo || c0 != 0 || c1 != 0;
+                        for c in [c0, c1] {
+                            let x = usize::from(x_cursor);
+                            x_cursor = (x_cursor + 1) & 0x1FF;
+                            if pair_opaque && x < WIDTH {
+                                row[x] = p_col[c];
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        // 320C: 4 1-bit pixels in high nibble, 2-bit palette selector pairs in low nibble.
+        (3, true) => {
+            let pal_hi = pal & 4;
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        return;
+                    }
+                    let p_left = pal_hi | usize::from((data >> 2) & 3);
+                    let p_right = pal_hi | usize::from(data & 3);
+                    let c_left = palette[p_left][2] >> 1;
+                    let c_right = palette[p_right][2] >> 1;
+                    for i in 0..4 {
+                        let on = ((data >> (7 - i)) & 1) != 0;
+                        let color = if on { if i < 2 { c_left } else { c_right } } else { bg };
+                        let x = usize::from(x_cursor);
+                        x_cursor = (x_cursor + 2) & 0x1FF;
+                        if on || kangaroo {
+                            if x < WIDTH {
+                                row[x] = color;
+                            }
+                            if x + 1 < WIDTH {
+                                row[x + 1] = color;
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        // 320D: 8 1-bit pixels/byte; color index combined with palette bits 1:0.
+        _ => {
+            let c_odd = pal & 1;
+            let c_even = (pal >> 1) & 1;
+            let eff_pal = pal & 4;
+            let p_col =
+                [bg, palette[eff_pal][1] >> 1, palette[eff_pal][2] >> 1, palette[eff_pal][3] >> 1];
+            let pal_low_zero = (pal & 3) == 0;
+            for_each_object_byte(
+                zone_h16,
+                zone_h8,
+                zone_offset,
+                chbase,
+                cw_two_bytes,
+                indirect,
+                low,
+                high,
+                width,
+                read_mem,
+                |data| {
+                    if data == 0 && !kangaroo && pal_low_zero {
+                        x_cursor = (x_cursor + 8) & 0x1FF;
+                        return;
+                    }
+                    for i in 0..8 {
+                        let bit = usize::from((data >> (7 - i)) & 1);
+                        let c = (bit << 1) | if (i & 1) == 0 { c_even } else { c_odd };
+                        let x = usize::from(x_cursor);
+                        x_cursor = (x_cursor + 1) & 0x1FF;
+                        if (c != 0 || kangaroo) && x < WIDTH {
+                            row[x] = p_col[c];
+                        }
+                    }
+                },
+            );
         }
     }
 }
@@ -599,5 +745,51 @@ impl Stateful for Maria {
                 self.zone_offset &= 0x0F;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maria_320d_zero_byte_with_nonzero_palette_bits_still_draws_and_overscan_charges_same_dma() {
+        let mut mem = [0u8; 65536];
+        // DLL at $1800: zone_offset=0, dl=$1810
+        mem[0x1800] = 0x00;
+        mem[0x1801] = 0x18;
+        mem[0x1802] = 0x10;
+        // DL at $1810: 4-byte header -> low=$00, pal=1 (pal&3 == 1!), width=1 (32-1=31=0x1F), high=$20, xpos=4
+        mem[0x1810] = 0x00;
+        mem[0x1811] = (1 << 5) | 0x1F;
+        mem[0x1812] = 0x20;
+        mem[0x1813] = 4;
+        // End of DL
+        mem[0x1814] = 0x00;
+        mem[0x1815] = 0x00;
+        // Graphic byte at $2000 is 0x00!
+        mem[0x2000] = 0x00;
+
+        let mut maria = Maria::new(VideoStandard::Ntsc);
+        maria.write(0x20, 0x04); // BACKGRND = color 2
+        maria.write(0x21, 0x12); // P0C1 = color 9
+        maria.write(0x2C, 0x18); // DPPH
+        maria.write(0x30, 0x00); // DPPL
+        // DMA on (bits 6:5 = 2 -> 0x40), RM = 2 (320D when wm=0), kangaroo = 0
+        maria.write(0x3C, 0x42);
+
+        // Render visible scanline (`active_start` = 19 for NTSC).
+        maria.scanline = maria.active_start();
+        let vis_clocks = maria.render_scanline(|a| mem[usize::from(a)]);
+        // In 320D with pal=1 (c_even=0, c_odd=1), odd pixels get c=1 (P0C1=9) even for data=0!
+        assert_eq!(maria.picture()[8], 2);
+        assert_eq!(maria.picture()[9], 9);
+
+        // Render bottom overscan line (`y = 240 >= 240`, `!visible`).
+        maria.scanline = maria.active_start() + 240;
+        maria.dll_addr = 0x1800;
+        maria.dll_active = false;
+        let overscan_clocks = maria.render_scanline(|a| mem[usize::from(a)]);
+        assert_eq!(vis_clocks, overscan_clocks);
     }
 }
