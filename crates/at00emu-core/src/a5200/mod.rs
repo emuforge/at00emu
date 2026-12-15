@@ -147,20 +147,28 @@ impl Bus {
         self.pokey.set_key(key_code, is_new_press);
     }
 
-    #[inline(always)]
-    fn flush_pokey(&mut self) {
-        let mut rem = self.pending_pokey;
-        if rem == 0 {
-            return;
-        }
-        self.pending_pokey = 0;
-        // Chunk to <= 256 cycles so forge-pokey's silent-path `cycles.min(256)` poly17 advance
-        // remains bit-exact to per-instruction stepping.
+    #[cold]
+    #[inline(never)]
+    fn flush_pokey_chunked(&mut self, mut rem: u32) {
         while rem > 256 {
             self.pokey.tick(256);
             rem -= 256;
         }
         self.pokey.tick(rem);
+    }
+
+    #[inline(always)]
+    fn flush_pokey(&mut self) {
+        let rem = self.pending_pokey;
+        if rem == 0 {
+            return;
+        }
+        self.pending_pokey = 0;
+        if rem <= 256 {
+            self.pokey.tick(rem);
+        } else {
+            self.flush_pokey_chunked(rem);
+        }
     }
 }
 
@@ -182,7 +190,7 @@ impl CpuBus for Bus {
         n
     }
 
-    #[inline]
+    #[inline(always)]
     fn irq(&mut self) -> bool {
         if self.pokey_audc_nonzero == 0 && self.pokey_pot_possible {
             self.flush_pokey();
