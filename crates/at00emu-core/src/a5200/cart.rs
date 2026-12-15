@@ -165,6 +165,22 @@ impl Cartridge {
         }
     }
 
+    /// Side-effect-free peek of 3 consecutive instruction bytes for `forge_6502::Bus::program`.
+    /// Returns `None` near Bounty Bob bank-switch hotspots (`$4FF6..=$4FF9`, `$5FF6..=$5FF9`).
+    #[inline(always)]
+    #[must_use]
+    pub fn peek_program(&self, address: u16) -> Option<[u8; 3]> {
+        if !(0x4000..=0xBFFD).contains(&address) {
+            return None;
+        }
+        if self.mapping == Mapping::BountyBob40K
+            && ((0x4FF4..=0x4FF9).contains(&address) || (0x5FF4..=0x5FF9).contains(&address))
+        {
+            return None;
+        }
+        Some([self.dma_read(address), self.dma_read(address + 1), self.dma_read(address + 2)])
+    }
+
     /// Writes to cartridge space (Bounty Bob bank-switch hotspots).
     #[inline]
     pub fn write(&mut self, address: u16, _value: u8) {

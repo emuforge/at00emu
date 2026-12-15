@@ -35,6 +35,12 @@ pub struct Bus {
     pub line_cycles: u32,
     /// Batched CPU cycles pending for POKEY.
     pending_pokey: u32,
+    /// True when any POKEY timer IRQ bit (`IRQEN & 0x07`) may be enabled.
+    pokey_timer_irq_possible: bool,
+    /// 4-bit mask of POKEY channels with non-zero volume (`AUDC & 0x0F != 0`).
+    pokey_audc_nonzero: u8,
+    /// True when a `POTGO` scan may still be active.
+    pokey_pot_possible: bool,
     /// Previous keypad press code (for edge-triggered keyboard IRQ).
     prev_key: Option<u8>,
     /// Live analog pot values (`16..=212`, `114` centered) from the controller.
@@ -66,6 +72,9 @@ impl Bus {
             bios: bios_rom,
             line_cycles: 0,
             pending_pokey: 0,
+            pokey_timer_irq_possible: false,
+            pokey_audc_nonzero: 0,
+            pokey_pot_possible: false,
             prev_key: None,
             pot_live: [114; 8],
             keypad_override: None,
@@ -85,6 +94,7 @@ impl Bus {
     /// Applies one frame's controller inputs (analog stick mapped to POKEY pots, triggers to GTIA,
     /// Start/Pause/Reset/keypad to POKEY `KBCODE`).
     pub fn apply_input(&mut self, input: Input) {
+        self.flush_pokey();
         // Map analog axes (`input.paddles[p*2..p*2+2]`, `0..=255` with `128` center) or digital
         // joystick directions to Atari 5200 analog pot values (`16..=212`, center = `114`).
         for (p, &j) in input.joysticks.iter().enumerate() {
@@ -139,11 +149,18 @@ impl Bus {
 
     #[inline(always)]
     fn flush_pokey(&mut self) {
-        if self.pending_pokey > 0 {
-            let c = self.pending_pokey;
-            self.pending_pokey = 0;
-            self.pokey.tick(c);
+        let mut rem = self.pending_pokey;
+        if rem == 0 {
+            return;
         }
+        self.pending_pokey = 0;
+        // Chunk to <= 256 cycles so forge-pokey's silent-path `cycles.min(256)` poly17 advance
+        // remains bit-exact to per-instruction stepping.
+        while rem > 256 {
+            self.pokey.tick(256);
+            rem -= 256;
+        }
+        self.pokey.tick(rem);
     }
 }
 
@@ -167,8 +184,44 @@ impl CpuBus for Bus {
 
     #[inline]
     fn irq(&mut self) -> bool {
-        self.flush_pokey();
-        self.pokey.irq()
+        if self.pokey_audc_nonzero == 0 && self.pokey_pot_possible {
+            self.flush_pokey();
+            if self.pokey.read(0x08) == 0 {
+                self.pokey_pot_possible = false;
+            }
+            return self.pokey.irq();
+        }
+        if self.pokey.irq() {
+            return true;
+        }
+        if self.pokey_timer_irq_possible {
+            self.flush_pokey();
+            return self.pokey.irq();
+        }
+        false
+    }
+
+    #[inline(always)]
+    fn program(&mut self, address: u16) -> Option<[u8; 3]> {
+        match address {
+            0x4000..=0xBFFD => self.cart.peek_program(address),
+            0xF800..=0xFFFD => {
+                let off = usize::from(address - 0xF800);
+                Some([self.bios[off], self.bios[off + 1], self.bios[off + 2]])
+            }
+            0x0200..=0x3FFD => {
+                let off = usize::from(address);
+                Some([self.ram[off], self.ram[off + 1], self.ram[off + 2]])
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn read_known(&mut self, _address: u16, value: u8) -> u8 {
+        self.line_cycles += 1;
+        self.pending_pokey += 1;
+        value
     }
 
     #[inline]
@@ -207,6 +260,20 @@ impl CpuBus for Bus {
             0xE800..=0xEFFF => {
                 self.flush_pokey();
                 self.pokey.write(address, value);
+                match address & 0x0F {
+                    0x01 | 0x03 | 0x05 | 0x07 => {
+                        let ch = (address & 0x06) >> 1;
+                        if (value & 0x0F) != 0 {
+                            self.pokey_audc_nonzero |= 1 << ch;
+                        } else {
+                            self.pokey_audc_nonzero &= !(1 << ch);
+                        }
+                    }
+                    0x0B => self.pokey_pot_possible = true,
+                    0x0E => self.pokey_timer_irq_possible = (value & 0x07) != 0,
+                    0x0F if (value & 0x03) == 0 => self.pokey_pot_possible = false,
+                    _ => {}
+                }
             }
             _ => {}
         }
@@ -248,6 +315,9 @@ impl Atari5200 {
         self.bus.ram.fill(0);
         self.bus.line_cycles = 0;
         self.bus.pending_pokey = 0;
+        self.bus.pokey_timer_irq_possible = false;
+        self.bus.pokey_audc_nonzero = 0;
+        self.bus.pokey_pot_possible = false;
         self.bus.prev_key = None;
         self.bus.pot_live = [114; 8];
         self.bus.keypad_override = None;
@@ -385,7 +455,122 @@ impl Stateful for Atari5200 {
             self.bus.pot_live.state(io);
             if io.loading() {
                 self.bus.pending_pokey = 0;
+                self.bus.pokey_timer_irq_possible = true;
+                self.bus.pokey_audc_nonzero = 0;
+                self.bus.pokey_pot_possible = true;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batched_pokey_irq_matches_per_cycle_flushing_across_silent_pot_and_timer_modes() {
+        let mut rom = vec![0xEAu8; 32768];
+        rom[0x7FFE] = 0x00;
+        rom[0x7FFF] = 0x40;
+        let cart = Cartridge::load(&rom).unwrap();
+        let mut batched = Bus::new(cart.clone());
+        let mut exact = Bus::new(cart);
+
+        // Phase 1: > 512 silent cycles (tests <= 256 chunking for poly17 RANDOM parity).
+        for _ in 0..150 {
+            for i in 0..4u16 {
+                let _ = batched.read(0x4000 + i);
+                let _ = exact.read(0x4000 + i);
+            }
+            assert!(!batched.irq());
+            exact.flush_pokey();
+            assert!(!exact.pokey.irq());
+        }
+        assert_eq!(batched.read(0xE80A), exact.read(0xE80A));
+
+        // Phase 2: Active channel 0 audio + POTGO scan over 300 cycles.
+        batched.write(0xE800, 0x10);
+        batched.write(0xE801, 0xAF);
+        batched.write(0xE80B, 0x00);
+        exact.write(0xE800, 0x10);
+        exact.write(0xE801, 0xAF);
+        exact.write(0xE80B, 0x00);
+        for _ in 0..75 {
+            for _ in 0..4 {
+                let _ = batched.read(0x4000);
+                let _ = exact.read(0x4000);
+            }
+            let b_irq = batched.irq();
+            exact.flush_pokey();
+            assert_eq!(b_irq, exact.pokey.irq());
+        }
+        batched.flush_pokey();
+        exact.flush_pokey();
+        assert_eq!(batched.pokey.audio(), exact.pokey.audio());
+        assert_eq!(batched.read(0xE80A), exact.read(0xE80A));
+
+        // Phase 2b: Silent + POTGO + pending keyboard IRQ (`IRQEN = $40`, `set_key`) must still
+        // match per-instruction flushing across pot-scan completion so internal dividers stay exact.
+        batched.write(0xE801, 0x00); // silence channel 0
+        batched.write(0xE80E, 0x40); // keyboard IRQ only (timer IRQs disabled)
+        batched.write(0xE80B, 0x00); // POTGO
+        batched.pokey.set_key(Some(0x18), true);
+        exact.write(0xE801, 0x00);
+        exact.write(0xE80E, 0x40);
+        exact.write(0xE80B, 0x00);
+        exact.pokey.set_key(Some(0x18), true);
+        for _ in 0..40 {
+            let _ = batched.read(0x4000);
+            let _ = exact.read(0x4000);
+            assert_eq!(batched.irq(), {
+                exact.flush_pokey();
+                exact.pokey.irq()
+            });
+        }
+        batched.flush_pokey();
+        exact.flush_pokey();
+        let mut s_batched = StateIo::save();
+        batched.pokey.state(&mut s_batched);
+        let mut s_exact = StateIo::save();
+        exact.pokey.state(&mut s_exact);
+        assert_eq!(s_batched.into_bytes(), s_exact.into_bytes());
+
+        // Phase 3: Enable Timer 1 IRQ (`IRQEN = $01`) and confirm `irq()` fires on exact cycle.
+        batched.write(0xE800, 0x01);
+        batched.write(0xE809, 0x00); // STIMER reloads channel counters from AUDF
+        batched.write(0xE80E, 0x01);
+        exact.write(0xE800, 0x01);
+        exact.write(0xE809, 0x00);
+        exact.write(0xE80E, 0x01);
+        let mut fired = false;
+        for _ in 0..80 {
+            let _ = batched.read(0x4000);
+            let _ = exact.read(0x4000);
+            let b_irq = batched.irq();
+            exact.flush_pokey();
+            assert_eq!(b_irq, exact.pokey.irq());
+            if b_irq {
+                fired = true;
+                break;
+            }
+        }
+        assert!(fired, "POKEY timer 1 IRQ must fire when enabled");
+    }
+
+    #[test]
+    fn bus_program_skips_stack_and_bounty_bob_hotspots() {
+        let mut rom = vec![0xEAu8; 40960];
+        rom[0x0000] = 0x11;
+        rom[0x0001] = 0x22;
+        rom[0x0002] = 0x33;
+        let cart = Cartridge::load(&rom).unwrap();
+        let mut bus = Bus::new(cart);
+        assert_eq!(bus.program(0x4000), Some([0x11, 0x22, 0x33]));
+        assert_eq!(bus.program(0x4FF6), None);
+        assert_eq!(bus.program(0x4FF4), None);
+        assert_eq!(bus.program(0x5FF5), None);
+        assert_eq!(bus.program(0x0100), None);
+        assert!(bus.program(0x0200).is_some());
+        assert!(bus.program(0xF800).is_some());
     }
 }
