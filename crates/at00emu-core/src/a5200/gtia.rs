@@ -164,57 +164,63 @@ impl Gtia {
         }
     }
 
-    /// Composites one 320-pixel scanline from ANTIC's playfield pixel tags (`pf_tags`: `0`=BK,
-    /// `1..4`=PF0..PF3, or HiRes `0x10`/`0x11` = PF2 background / PF1 luminance foreground) with
-    /// GTIA Players/Missiles, priorities, GTIA 9/10/11 modes, and collision latches.
-    pub fn composite_scanline(
-        &mut self,
-        pf_tags: &[u8; WIDTH],
-        hires: bool,
-        out_row: &mut [u8; WIDTH],
-        headless: bool,
-    ) {
-        // Precompute player and missile presence bitmasks across the 160 visible color clocks
-        // (`48..208`).
-        let mut p_bits = [0u8; 160];
-        let mut m_bits = [0u8; 160];
-        let mut any_pm = false;
+    #[inline(always)]
+    fn active_pm_flags(&self) -> (bool, bool) {
+        let any_p = (self.grafp[0] != 0 && self.hposp[0] != 0)
+            || (self.grafp[1] != 0 && self.hposp[1] != 0)
+            || (self.grafp[2] != 0 && self.hposp[2] != 0)
+            || (self.grafp[3] != 0 && self.hposp[3] != 0);
+        let any_m = self.grafm != 0
+            && (((self.grafm & 0x03) != 0 && self.hposm[0] != 0)
+                || ((self.grafm & 0x0C) != 0 && self.hposm[1] != 0)
+                || ((self.grafm & 0x30) != 0 && self.hposm[2] != 0)
+                || ((self.grafm & 0xC0) != 0 && self.hposm[3] != 0));
+        (any_p, any_m)
+    }
 
-        for p in 0..4 {
-            let gfx = self.grafp[p];
-            let pos = self.hposp[p];
-            if gfx == 0 || pos == 0 {
-                continue;
-            }
-            any_pm = true;
-            let scale = match self.sizep[p] & 3 {
-                1 => 2i32,
-                3 => 4i32,
-                _ => 1i32,
-            };
-            let start = i32::from(pos) - HPOS_LEFT;
-            let mask = 1u8 << p;
-            for bit in 0..8 {
-                if (gfx & (0x80 >> bit)) != 0 {
-                    let bx = start + bit * scale;
-                    for s in 0..scale {
-                        let cx = bx + s;
-                        if (0..160).contains(&cx) {
-                            p_bits[cx as usize] |= mask;
+    #[inline]
+    fn fill_pm_bits(
+        &self,
+        any_p: bool,
+        any_m: bool,
+        p_bits: &mut [u8; 160],
+        m_bits: &mut [u8; 160],
+    ) {
+        if any_p {
+            for p in 0..4 {
+                let gfx = self.grafp[p];
+                let pos = self.hposp[p];
+                if gfx == 0 || pos == 0 {
+                    continue;
+                }
+                let scale = match self.sizep[p] & 3 {
+                    1 => 2i32,
+                    3 => 4i32,
+                    _ => 1i32,
+                };
+                let start = i32::from(pos) - HPOS_LEFT;
+                let mask = 1u8 << p;
+                for bit in 0..8 {
+                    if (gfx & (0x80 >> bit)) != 0 {
+                        let bx = start + bit * scale;
+                        for s in 0..scale {
+                            let cx = bx + s;
+                            if (0..160).contains(&cx) {
+                                p_bits[cx as usize] |= mask;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if self.grafm != 0 {
+        if any_m {
             for m in 0..4 {
                 let gfx = (self.grafm >> (m * 2)) & 3;
                 let pos = self.hposm[m];
                 if gfx == 0 || pos == 0 {
                     continue;
                 }
-                any_pm = true;
                 let scale = match (self.sizem >> (m * 2)) & 3 {
                     1 => 2i32,
                     3 => 4i32,
@@ -235,60 +241,34 @@ impl Gtia {
                 }
             }
         }
+    }
 
-        let gtia_mode = self.prior >> 6;
-        let fifth_player = (self.prior & 0x10) != 0;
-        let multi_color = (self.prior & 0x20) != 0;
-        let prio = self.prior & 0x0F;
-
-        // Fast path when no P/M is active on this scanline and standard GTIA mode 0.
-        if !any_pm && gtia_mode == 0 {
-            if headless {
-                return;
-            }
-            if hires {
-                let bg_c = self.colpf[2];
-                let fg_c = (self.colpf[2] & 0xF0) | (self.colpf[1] & 0x0E);
-                let bk_c = self.colbk >> 1;
-                for x in 0..WIDTH {
-                    out_row[x] = match pf_tags[x] {
-                        0x10 => bg_c >> 1,
-                        0x11 => fg_c >> 1,
-                        _ => bk_c,
-                    };
-                }
-            } else {
-                let pal = [
-                    self.colbk >> 1,
-                    self.colpf[0] >> 1,
-                    self.colpf[1] >> 1,
-                    self.colpf[2] >> 1,
-                    self.colpf[3] >> 1,
-                ];
-                for x in 0..WIDTH {
-                    out_row[x] = pal[usize::from(pf_tags[x].min(4))];
-                }
-            }
+    /// Headless collision-only scanline pass (skips framebuffer writes and P/M buffer zeroing
+    /// whenever no Player/Missile is active on this scanline).
+    pub fn composite_scanline_headless(&mut self, pf_tags: &[u8; WIDTH], hires: bool) {
+        let (any_p, any_m) = self.active_pm_flags();
+        if !(any_p || any_m) {
             return;
         }
+        let mut p_bits = [0u8; 160];
+        let mut m_bits = [0u8; 160];
+        self.fill_pm_bits(any_p, any_m, &mut p_bits, &mut m_bits);
 
-        // Full P/M + collision + priority pass.
-        for x in 0..WIDTH {
-            let cx = x >> 1;
+        for cx in 0..160 {
             let pb = p_bits[cx];
             let mb = m_bits[cx];
-            let tag = pf_tags[x];
-
-            // Playfield collision bit (`0..4` for PF0..PF3; in HiRes, `0x11` hits PF2).
-            let pf_col_bit = if hires {
-                if tag == 0x11 { 1u8 << 2 } else { 0 }
-            } else if (1..=4).contains(&tag) {
-                1u8 << (tag - 1)
-            } else {
-                0
-            };
-
-            if (pb | mb) != 0 {
+            if (pb | mb) == 0 {
+                continue;
+            }
+            let x0 = cx * 2;
+            for &tag in &pf_tags[x0..x0 + 2] {
+                let pf_col_bit = if hires {
+                    if tag == 0x11 { 1u8 << 2 } else { 0 }
+                } else if (1..=4).contains(&tag) {
+                    1u8 << (tag - 1)
+                } else {
+                    0
+                };
                 for i in 0..4 {
                     let bit = 1u8 << i;
                     if (pb & bit) != 0 {
@@ -301,130 +281,235 @@ impl Gtia {
                     }
                 }
             }
+        }
+    }
 
-            if headless {
+    /// Composites one 320-pixel scanline from ANTIC's playfield pixel tags (`pf_tags`: `0`=BK,
+    /// `1..4`=PF0..PF3, or HiRes `0x10`/`0x11` = PF2 background / PF1 luminance foreground) with
+    /// GTIA Players/Missiles, priorities, GTIA 9/10/11 modes, and collision latches.
+    pub fn composite_scanline(
+        &mut self,
+        pf_tags: &[u8; WIDTH],
+        hires: bool,
+        out_row: &mut [u8; WIDTH],
+        headless: bool,
+    ) {
+        if headless {
+            self.composite_scanline_headless(pf_tags, hires);
+            return;
+        }
+
+        let (any_p, any_m) = self.active_pm_flags();
+        let any_pm = any_p || any_m;
+        let gtia_mode = self.prior >> 6;
+        let special_hires = hires && gtia_mode != 0;
+
+        let pal = [
+            self.colbk >> 1,
+            self.colpf[0] >> 1,
+            self.colpf[1] >> 1,
+            self.colpf[2] >> 1,
+            self.colpf[3] >> 1,
+        ];
+        let hires_bg = self.colpf[2] >> 1;
+        let hires_fg = ((self.colpf[2] & 0xF0) | (self.colpf[1] & 0x0E)) >> 1;
+        let bk_c = self.colbk >> 1;
+
+        // Fast path when no P/M is active on this scanline and no special HiRes GTIA mode is active:
+        // skips zeroing `p_bits`/`m_bits` completely.
+        if !any_pm && !special_hires {
+            if hires {
+                for (dst, &tag) in out_row.iter_mut().zip(pf_tags) {
+                    *dst = match tag {
+                        0x10 => hires_bg,
+                        0x11 => hires_fg,
+                        _ => bk_c,
+                    };
+                }
+            } else {
+                for (dst, &tag) in out_row.iter_mut().zip(pf_tags) {
+                    *dst = pal[usize::from(tag.min(4))];
+                }
+            }
+            return;
+        }
+
+        let mut p_bits = [0u8; 160];
+        let mut m_bits = [0u8; 160];
+        if any_pm {
+            self.fill_pm_bits(any_p, any_m, &mut p_bits, &mut m_bits);
+        }
+
+        let fifth_player = (self.prior & 0x10) != 0;
+        let multi_color = (self.prior & 0x20) != 0;
+        let prio = self.prior & 0x0F;
+
+        // Full P/M + collision + priority pass, with an inline fast path for non-P/M pixels.
+        for cx in 0..160 {
+            let pb = p_bits[cx];
+            let mb = m_bits[cx];
+            let x0 = cx * 2;
+
+            if (pb | mb) == 0 && !special_hires {
+                if hires {
+                    for x in x0..x0 + 2 {
+                        out_row[x] = match pf_tags[x] {
+                            0x10 => hires_bg,
+                            0x11 => hires_fg,
+                            _ => bk_c,
+                        };
+                    }
+                } else {
+                    out_row[x0] = pal[usize::from(pf_tags[x0].min(4))];
+                    out_row[x0 + 1] = pal[usize::from(pf_tags[x0 + 1].min(4))];
+                }
                 continue;
             }
 
-            // GTIA special 16-shade / 16-hue / 9-color modes (`PRIOR` bits 7..6 != 0 on HiRes).
-            if hires && gtia_mode != 0 {
-                let pair = ((pf_tags[x & !1] & 1) << 1) | (pf_tags[(x & !1) + 1] & 1);
-                let nibble = ((pf_tags[x & !3] & 1) << 3)
-                    | ((pf_tags[(x & !3) + 1] & 1) << 2)
-                    | ((pf_tags[(x & !3) + 2] & 1) << 1)
-                    | (pf_tags[(x & !3) + 3] & 1);
-                let _ = pair;
-                let color = match gtia_mode {
-                    1 => (self.colbk & 0xF0) | nibble, // Mode 9: 16 luminances of COLBK hue
-                    2 => match nibble {
-                        0..=3 => self.colpm[usize::from(nibble)],
-                        4..=7 => self.colpf[usize::from(nibble - 4)],
-                        _ => self.colbk,
-                    },
-                    _ => {
-                        // Mode 11: 16 hues at COLBK luminance
-                        if nibble == 0 {
-                            self.colbk & 0xF0
-                        } else {
-                            (nibble << 4) | (self.colbk & 0x0E)
+            for x in x0..x0 + 2 {
+                let tag = pf_tags[x];
+
+                // Playfield collision bit (`0..4` for PF0..PF3; in HiRes, `0x11` hits PF2).
+                let pf_col_bit = if hires {
+                    if tag == 0x11 { 1u8 << 2 } else { 0 }
+                } else if (1..=4).contains(&tag) {
+                    1u8 << (tag - 1)
+                } else {
+                    0
+                };
+
+                if (pb | mb) != 0 {
+                    for i in 0..4 {
+                        let bit = 1u8 << i;
+                        if (pb & bit) != 0 {
+                            self.p_pf[i] |= pf_col_bit;
+                            self.p_pl[i] |= pb & !bit;
+                        }
+                        if (mb & bit) != 0 {
+                            self.m_pf[i] |= pf_col_bit;
+                            self.m_pl[i] |= pb;
                         }
                     }
-                };
-                out_row[x] = color >> 1;
-                continue;
-            }
-
-            // Standard GTIA priority mixing.
-            let pm_combined = if fifth_player { pb } else { pb | mb };
-            let pf3_from_m = fifth_player && mb != 0;
-
-            let pf_idx = if hires {
-                match tag {
-                    0x10 | 0x11 => 3, // PF2 priority group
-                    _ => 0,
                 }
-            } else if pf3_from_m {
-                4
-            } else {
-                tag.min(4)
-            };
 
-            let pf_color = if hires {
-                match tag {
-                    0x10 => self.colpf[2],
-                    0x11 => (self.colpf[2] & 0xF0) | (self.colpf[1] & 0x0E),
-                    _ => self.colbk,
-                }
-            } else if pf3_from_m {
-                self.colpf[3]
-            } else if pf_idx == 0 {
-                self.colbk
-            } else {
-                self.colpf[usize::from(pf_idx - 1)]
-            };
-
-            let mut out_c = pf_color;
-            if pm_combined != 0 {
-                let pm01 = pm_combined & 0x03;
-                let pm23 = pm_combined & 0x0C;
-                let pf01 = pf_idx == 1 || pf_idx == 2;
-                let pf23 = pf_idx == 3 || pf_idx == 4;
-
-                let pm_color = |mask: u8| -> u8 {
-                    if multi_color {
-                        let mut c = 0u8;
-                        for (i, &col) in self.colpm.iter().enumerate() {
-                            if (mask & (1 << i)) != 0 {
-                                c |= col;
+                // GTIA special 16-shade / 16-hue / 9-color modes (`PRIOR` bits 7..6 != 0 on HiRes).
+                if special_hires {
+                    let nibble = ((pf_tags[x & !3] & 1) << 3)
+                        | ((pf_tags[(x & !3) + 1] & 1) << 2)
+                        | ((pf_tags[(x & !3) + 2] & 1) << 1)
+                        | (pf_tags[(x & !3) + 3] & 1);
+                    let color = match gtia_mode {
+                        1 => (self.colbk & 0xF0) | nibble, // Mode 9: 16 luminances of COLBK hue
+                        2 => match nibble {
+                            0..=3 => self.colpm[usize::from(nibble)],
+                            4..=7 => self.colpf[usize::from(nibble - 4)],
+                            _ => self.colbk,
+                        },
+                        _ => {
+                            // Mode 11: 16 hues at COLBK luminance
+                            if nibble == 0 {
+                                self.colbk & 0xF0
+                            } else {
+                                (nibble << 4) | (self.colbk & 0x0E)
                             }
                         }
-                        c
-                    } else if (mask & 1) != 0 {
-                        self.colpm[0]
-                    } else if (mask & 2) != 0 {
-                        self.colpm[1]
-                    } else if (mask & 4) != 0 {
-                        self.colpm[2]
-                    } else {
-                        self.colpm[3]
-                    }
-                };
-
-                // Priority modes per Atari Hardware Manual:
-                // bit 0 ($01): PM0-3 > PF0-3 > BK
-                // bit 1 ($02): PM0-1 > PF0-3 > PM2-3 > BK
-                // bit 2 ($04): PF0-3 > PM0-3 > BK
-                // bit 3 ($08): PF0-1 > PM0-3 > PF2-3 > BK
-                let pm_wins = if (prio & 0x01) != 0 {
-                    true
-                } else if (prio & 0x02) != 0 {
-                    pm01 != 0 || !(pf01 || pf23)
-                } else if (prio & 0x04) != 0 {
-                    !(pf01 || pf23)
-                } else if (prio & 0x08) != 0 {
-                    !pf01
-                } else {
-                    true
-                };
-
-                if pm_wins {
-                    let chosen = if ((prio & 0x02) != 0 && (pf01 || pf23))
-                        || (pm01 != 0 && pm23 != 0 && !multi_color)
-                    {
-                        pm01
-                    } else {
-                        pm_combined
                     };
-                    if chosen != 0 {
-                        out_c = pm_color(chosen);
-                        // In HiRes modes, PF1 luminance overlays players in front of PF2!
-                        if hires && tag == 0x11 {
-                            out_c = (out_c & 0xF0) | (self.colpf[1] & 0x0E);
+                    out_row[x] = color >> 1;
+                    continue;
+                }
+
+                // Standard GTIA priority mixing.
+                let pm_combined = if fifth_player { pb } else { pb | mb };
+                let pf3_from_m = fifth_player && mb != 0;
+
+                let pf_idx = if hires {
+                    match tag {
+                        0x10 | 0x11 => 3, // PF2 priority group
+                        _ => 0,
+                    }
+                } else if pf3_from_m {
+                    4
+                } else {
+                    tag.min(4)
+                };
+
+                let pf_color = if hires {
+                    match tag {
+                        0x10 => self.colpf[2],
+                        0x11 => (self.colpf[2] & 0xF0) | (self.colpf[1] & 0x0E),
+                        _ => self.colbk,
+                    }
+                } else if pf3_from_m {
+                    self.colpf[3]
+                } else if pf_idx == 0 {
+                    self.colbk
+                } else {
+                    self.colpf[usize::from(pf_idx - 1)]
+                };
+
+                let mut out_c = pf_color;
+                if pm_combined != 0 {
+                    let pm01 = pm_combined & 0x03;
+                    let pm23 = pm_combined & 0x0C;
+                    let pf01 = pf_idx == 1 || pf_idx == 2;
+                    let pf23 = pf_idx == 3 || pf_idx == 4;
+
+                    let pm_color = |mask: u8| -> u8 {
+                        if multi_color {
+                            let mut c = 0u8;
+                            for (i, &col) in self.colpm.iter().enumerate() {
+                                if (mask & (1 << i)) != 0 {
+                                    c |= col;
+                                }
+                            }
+                            c
+                        } else if (mask & 1) != 0 {
+                            self.colpm[0]
+                        } else if (mask & 2) != 0 {
+                            self.colpm[1]
+                        } else if (mask & 4) != 0 {
+                            self.colpm[2]
+                        } else {
+                            self.colpm[3]
+                        }
+                    };
+
+                    // Priority modes per Atari Hardware Manual:
+                    // bit 0 ($01): PM0-3 > PF0-3 > BK
+                    // bit 1 ($02): PM0-1 > PF0-3 > PM2-3 > BK
+                    // bit 2 ($04): PF0-3 > PM0-3 > BK
+                    // bit 3 ($08): PF0-1 > PM0-3 > PF2-3 > BK
+                    let pm_wins = if (prio & 0x01) != 0 {
+                        true
+                    } else if (prio & 0x02) != 0 {
+                        pm01 != 0 || !(pf01 || pf23)
+                    } else if (prio & 0x04) != 0 {
+                        !(pf01 || pf23)
+                    } else if (prio & 0x08) != 0 {
+                        !pf01
+                    } else {
+                        true
+                    };
+
+                    if pm_wins {
+                        let chosen = if ((prio & 0x02) != 0 && (pf01 || pf23))
+                            || (pm01 != 0 && pm23 != 0 && !multi_color)
+                        {
+                            pm01
+                        } else {
+                            pm_combined
+                        };
+                        if chosen != 0 {
+                            out_c = pm_color(chosen);
+                            // In HiRes modes, PF1 luminance overlays players in front of PF2!
+                            if hires && tag == 0x11 {
+                                out_c = (out_c & 0xF0) | (self.colpf[1] & 0x0E);
+                            }
                         }
                     }
                 }
+                out_row[x] = out_c >> 1;
             }
-            out_row[x] = out_c >> 1;
         }
     }
 }

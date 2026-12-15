@@ -301,11 +301,13 @@ impl Antic {
             }
         }
 
-        // 3. Composite playfield + P/M through GTIA into framebuffer row `y`.
-        let mut out_row = [0u8; WIDTH];
-        gtia.composite_scanline(&pf_tags, hires, &mut out_row, self.headless);
-        if !self.headless {
-            self.frame_buf[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&out_row);
+        // 3. Composite playfield + P/M through GTIA directly into framebuffer row `y`.
+        if self.headless {
+            gtia.composite_scanline_headless(&pf_tags, hires);
+        } else {
+            let out_row: &mut [u8; WIDTH] =
+                (&mut self.frame_buf[y * WIDTH..(y + 1) * WIDTH]).try_into().expect("WIDTH row");
+            gtia.composite_scanline(&pf_tags, hires, out_row, false);
         }
 
         dma_cycles.min(CYCLES_PER_LINE - 8)
