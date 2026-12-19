@@ -44,7 +44,7 @@ Published files (with `<prefix>` = `at00emu-<commit>` on `main` or `at00emu` on 
 Every published artifact carries a GitHub build provenance attestation verifiable with:
 
 ```sh
-gh attestation verify <file> --repo emuforge/at00emu
+gh attestation verify <file> --repo emuforge/at00emu --signer-repo emuforge/forge
 ```
 
 `at00emu --version` prints the version and commit the binary was built from.
