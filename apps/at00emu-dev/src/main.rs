@@ -32,6 +32,7 @@ usage: at00emu-dev COMMAND GAME [options]
   --hold F:NAMES  hold controls from frame F (or F-G): up,down,left,right,fire,reset,select
   --pal           force PAL video timing
   --ntsc          force NTSC video timing
+  --system SYS    force console system (2600, 5200, or 7800)
   --headless      skip framebuffer writes (for `core` and timing checks)
 
 Exits with status 3 when the core refuses the game.
@@ -226,6 +227,10 @@ fn write_wav(samples: &[i16], rate: u32, path: &Path) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let (Some(command), Some(game)) = (args.first(), args.get(1)) else {
         eprint!("{USAGE}");
         return ExitCode::FAILURE;

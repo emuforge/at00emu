@@ -12,10 +12,10 @@ at00emu targets Rust `1.90` (edition 2024). To run the same checks as CI locally
 ./tools/check.sh
 ```
 
-You can also run individual stages (`format`, `clippy`, `tests`, `licenses`, `markdown`):
+You can also run individual stages (`format`, `clippy`, `tests`, `bins`, `licenses`, `markdown`):
 
 ```sh
-./tools/check.sh format clippy tests
+./tools/check.sh format clippy tests bins
 ./tools/check.sh markdown
 ```
 
@@ -75,7 +75,7 @@ Supported flags:
 | `--at A,B,...` | Comma-separated frame indices for `shot` |
 | `--hold F:NAMES` | Hold controls from frame `F` (or `F-G`): `up`, `down`, `left`, `right`, `fire`, `fire2`, `reset`, `select` (semicolon-separated spans) |
 | `--pal` / `--ntsc` | Force PAL or NTSC video timing |
-| `--2600` / `--7800` / `--5200` | Force console system selection |
+| `--system 2600\|5200\|7800` | Force console system selection |
 | `--headless` | Skip framebuffer pixel writes (for `core` invariance and timing checks) |
 
 ### Watching an original BIOS at the boundary (`--features firmware`)

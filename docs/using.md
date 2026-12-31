@@ -94,6 +94,12 @@ saved to `controls.txt`.
 
 ## Settings
 
+Press `F1`, `Escape`, or the gamepad Guide button in standalone mode to open the shared
+`forge-app` mini-frontend pause menu. It supports gamepad, keyboard, mouse, and touch navigation
+across 16 languages (matching the OS locale automatically), with DPI-aware landscape and portrait
+layouts, ten savestate slot cards with thumbnails, and categorized display, audio, core, controls,
+and touch settings.
+
 The menu contains shared `forge-app` settings (Fullscreen, Aspect, VSync, Show FPS, Volume) plus the
 console and extra settings below (defined in `apps/at00emu/src/lib.rs`). System-specific settings
 appear automatically only when relevant to the running console (`shows_setting`).
@@ -139,7 +145,7 @@ data paths on macOS and Windows, and app-private storage on Android and iOS.
 
 See [Savestates](savestates.md) for the exact `forge-state` envelope and section layout.
 
-## Platform notes
+## Platform notes and the emuforge ecosystem
 
 - **Linux (x86-64 and arm64, glibc and musl):** Available as portable `.AppImage` and `.tar.gz`
   packages. Supports Wayland and X11 with software/GPU presentation via `forge-app`.
@@ -150,8 +156,16 @@ See [Savestates](savestates.md) for the exact `forge-state` envelope and section
   RetroArch).
 - **iOS (arm64):** Unsigned/ad-hoc `.ipa` and `at00emu_core.framework` zip for sideloading or
   multi-system front ends.
-- **WebAssembly (`wasm32`):** Zero-import `at00emu.wasm` module with `emuforge-wasm.mjs` and
-  `emuforge-wasm.d.ts` bindings (loads bare ROMs and `.zip` archives directly in the browser).
+- **WebAssembly (`wasm32`) and [wasmemu](https://emuforge.org/web/):** Zero-import `at00emu.wasm`
+  module paired with `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm`
+  in-game overlay. Published automatically to the `stable` and `nightly` channels at
+  `wasmemu.emuforge.org` for embedding with `<emuforge-player>` or bundling with `wasmemu-pack`.
+- **[emuforge frontend](https://emuforge.org/frontend/):** Multi-system desktop and mobile app
+  that fetches at00emu's SHA-256-verified `forge-c` core on demand and shares saves and savestates
+  with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** Self-hosted library server that plays your games
+  in any browser via WebAssembly or streams them from the server, pairs with the emuforge app for
+  native playback, and syncs saves and savestates across devices.
 - **Libretro and `forge-c` (`apps/at00emu-libretro`):** Each release publishes a dual-export
   library (`at00emu_libretro.so`, `.dylib`, `.dll`, or `_android.so`) that exports both the
   libretro ABI (`retro_*`) and emuforge's native `forge-c` C ABI (`emuforge_*`), bundled with
